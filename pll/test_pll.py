@@ -1,6 +1,7 @@
 """Host-only checks against GPU772. Never contacts a device."""
 import hashlib
 import os
+import re
 from pathlib import Path
 import struct
 import unittest
@@ -25,12 +26,61 @@ PARENT_SEL = 0x110000
 SETTLED = 0x100000
 
 
+def sign_extend(value, width):
+    sign = 1 << (width - 1)
+    return (value ^ sign) - sign
+
+
+def references(kernel):
+    # GPU772 .text through __start_rodata, then _sinittext through _einittext.
+    for start, end in [(0, 0x883000), (0x1045980, 0x108f018)]:
+        for pc in range(start, end, 4):
+            word = struct.unpack_from("<I", kernel, pc)[0]
+            if word & 0x7c000000 == 0x14000000:  # B, BL
+                target = pc + 4 * sign_extend(word & 0x3ffffff, 26)
+            elif (word & 0xff000010 == 0x54000000 or word & 0x7e000000 == 0x34000000
+                  or word & 0x3b000000 == 0x18000000):  # B.cond, CBZ/NZ, literals
+                target = pc + 4 * sign_extend((word >> 5) & 0x7ffff, 19)
+            elif word & 0x7e000000 == 0x36000000:  # TBZ/NZ
+                target = pc + 4 * sign_extend((word >> 5) & 0x3fff, 14)
+            elif word & 0x1f000000 == 0x10000000:  # ADR or ADRP
+                imm = ((word >> 5) & 0x7ffff) << 2 | ((word >> 29) & 3)
+                offset = sign_extend(imm, 21)
+                if word >> 31:
+                    if (pc & ~4095) + offset * 4096 == 0x2000:
+                        yield pc, "page"
+                    continue
+                target = pc + offset
+            else:
+                continue
+            if 0x2d00 <= target < 0x3000:
+                yield pc, hex(target)
+
+
 class Readback(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.original = SOURCE.read_bytes()
         cls.image = build.build(cls.original)
         cls.kernel = memoryview(cls.image)[build.PAGE:]
+
+    def test_alignment_padding(self):
+        kernel = self.original[build.PAGE:build.PAGE + 21056828]
+        self.assertEqual(kernel[0x2c88:0x3000], bytes(0x378))
+        count = struct.unpack_from("<Q", kernel, 0xc22800)[0]
+        self.assertEqual(count, 66077)
+        symbols = struct.unpack_from(f"<{count}Q", kernel, 0xba1700)
+        start = build.BASE + 0x2d00
+        end = build.BASE + 0x3000
+        self.assertIn(end, symbols)
+        self.assertFalse(any(start <= addr < end for addr in symbols))
+        self.assertLess(end, build.BASE + 0x1045980)  # _sinittext
+        self.assertEqual(list(references(kernel)), [])
+        # All absolute pointers in this interval share their upper six bytes.
+        suffix = struct.pack("<Q", start)[2:]
+        for match in re.finditer(re.escape(suffix), kernel):
+            addr = struct.unpack_from("<Q", kernel, match.start() - 2)[0]
+            self.assertFalse(start <= addr < end, hex(match.start() - 2))
 
     def test_patch_bounds(self):
         self.assertEqual(len(self.image), 29360128)
