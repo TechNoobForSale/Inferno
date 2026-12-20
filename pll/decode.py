@@ -28,4 +28,4 @@ if __name__ == "__main__":
         rate = decode(sys.stdin.read())
     except ValueError as exc:
         sys.exit(str(exc))
-    print(f"Locked PLL {rate / 1e6:g} MHz, inferred MIF {rate / 2e6:g} MHz (PLL/2)")
+    print(f"Locked TOPC source {rate / 1e6:g} MHz, PLL/2 estimate {rate / 2e6:g} MHz")
