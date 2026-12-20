@@ -29,6 +29,9 @@ cbz x9, release
 tst x9, #0xfff
 b.ne release
 mov x22, #-11
+ldr w10, [x9, #0x1008]  // TOPC PAUSE, same bits as waiting_pause
+tst w10, #0x70000
+b.ne release
 ldr w3, [x9, #0x414]
 tst w3, #0x0f000000
 b.ne release
@@ -38,7 +41,10 @@ dsb ld
 ldr w6, [x9, #0x150]
 ldr w7, [x9, #0x214]
 ldr w8, [x9, #0x414]
+ldr w10, [x9, #0x1008]
 dsb ld
+tst w10, #0x70000
+b.ne release
 cmp w3, w8
 b.ne release
 cmp w4, w7
