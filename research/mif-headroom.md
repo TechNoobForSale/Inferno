@@ -83,19 +83,22 @@ How these rows were filled:
 
 **Open risks:**
 - **PLL:** 3104 MHz is the highest VCO setting in any Samsung PLL1450x table (MIF 3104, Atlas 2496). 3136–3200 is beyond what Samsung uses, and the PLL's VCO limit is not public. The lock bit is the proof. If the PLL never locks, `set_rate` spins forever while the DRAM sits on the safe BUS0 clock. MIF scaling then freezes until a reboot, without corrupting memory.
-- **Voltage:** VDD_MIF at 1552 is 806.25 mV on this phone (the user's −31.25 mV undervolt) and 837.5 mV in the ASV group 8 table. Start any higher step at 837.5 mV and cap first tests at 850 mV. The DRAM rails (VDD1/VDD2/VDDQ) are fixed PMIC rails and are not touched.
-- **Gain:** 1600/1552 is +3.1% peak bandwidth. That is the realistic in-spec ceiling. Anything above it is exploratory for the reasons in §3.
+- **Voltage:** two separate rails. **VDD_MIF** (the SoC memory controller and PHY) is kernel-owned through the `vdd_mif` regulator (`exynos7_bus_mif.c:383`, `regulator_set_voltage` at `exynos7420_bus.c:4571`), so the tuning module gets a per-step VDD_MIF slider. It is 806.25 mV at 1552 on this phone (the user's −31.25 mV undervolt), 837.5 mV in ASV group 8. Start a higher step at 837.5 mV, hard-cap around 900 mV. Since the DRAM dies are not retrained, the limit above 1600 is PHY/controller margin, which is what VDD_MIF buys. The **DRAM die rails** (VDD1/VDD2/VDDQ) are fixed PMIC (S2MPS) rails with no kernel regulator handle — a module cannot change them; that would need direct PMIC register writes, a larger later step.
+- **Gain:** 1600/1552 is +3.1% peak bandwidth, the last fully in-spec step. The user has asked not to stop there: the module steps past 1600 in 16 MHz increments and stops at the first RAM-test error or PLL that won't lock. Above 1600 is exploratory for the reasons in §3.
 
-## 5. Trying speeds without reflashing: GPU772 already loads modules
+## 5. Trying speeds without reflashing: one patched kernel, then modules
 
-From GPU772's kallsyms (66,077 entries):
+From GPU772's kallsyms (66,077 entries) and a disassembly of `load_module`:
 - **Module loading is built in:** `load_module`, `sys_init_module` and `sys_finit_module` are present.
-- **No module authentication:** there is no `lkmauth` (TIMA module authentication) and no module signature check.
+- **Samsung module authentication IS present.** `CONFIG_TIMA_LKMAUTH=y`. The `lkmauth()` function is inlined into `load_module` (the TrustZone/MobiCore `mc_open_device`, `mc_map`, `mc_notify`, `mc_wait_notification` call chain is visible at kernel offset `0x766xx`–`0x76a5c`). The result is checked at `0x76a38` (`cbz w21, …`): a non-success return takes the `-ENOEXEC` path and the module is refused. An unsigned `.ko` therefore does **not** load on stock GPU772. (An earlier note here claimed no authentication — that was wrong; the name doesn't appear as a symbol because the compiler inlined it.)
 - **No symbol version checks:** the `__kcrctab` sections are empty, so `MODVERSIONS` is off.
+- **No module signature:** `CONFIG_MODULE_SIG` is off (the TrustZone check is Samsung's replacement for it).
 - **`kallsyms_lookup_name` is exported.**
-- **RKP is present**, but it protects credentials and page tables, not the driver's `.data`.
+- **RKP is present**, but it protects credentials and page tables, not the driver's `.data`. Whether RKP lets an out-of-tree module *execute* is unproven; the read-only probe tests that.
 
-The vermagic a module must carry is `3.10.61SmokkieKERNEL_v2 SMP preempt mod_unload aarch64`. 3.10 has no KASLR, so the MIF tables sit at link address + offset, and a module can verify every byte before it touches anything.
+So the route is **one** flashed kernel that skips the `lkmauth` result check (force the `0x76a38` branch to the success path), after which any correctly-built `.ko` loads with no further flashing. The user has approved this one-time flash and asked to leave the check off in the lab kernel.
+
+The vermagic a module must carry is `3.10.61SmokkieKERNEL_v2 SMP preempt mod_unload aarch64` — confirmed matched by a test module built against the Samsung tree (`7f951eb`, `nobleltebmc_00_defconfig`) with the LineageOS GCC 4.9 aarch64 toolchain, `CONFIG_TIMA_LKMAUTH` and `LOCALVERSION_AUTO` off. `struct module` is 0x220 bytes in that build. 3.10 has no KASLR, so the MIF tables sit at link address + offset, and a module can verify every byte before it touches anything.
 
 **A lab module could run the whole loop from a root shell:**
 1. Refuse to load unless the table bytes match GPU772.
