@@ -9,6 +9,9 @@
   and the memory controller's own cycle count against the system timer.
 - `miflab proof MHZ`: is a step real? The delay line in the RAM interface, then
   bandwidth, in turns with Samsung's 1264, 1464 and 1552 MHz steps.
+- `mif_shot.h`, `miflab sweep MHZ ...`: how far each byte lane's delays can move at
+  a speed. All CPUs are stopped, the screen is off and only uncached test memory is
+  used while the RAM runs on the timing under test.
 - `test_rows.c`: timing rows against the JEDEC minimums and Samsung's 1552 row.
 - `emu_test.py`: runs the built module against the real GPU772 `Image`.
 - `test_miflab.c`: the tool with a fake kernel side and a planted wrong bit.

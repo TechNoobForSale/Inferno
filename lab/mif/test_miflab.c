@@ -8,13 +8,46 @@ static unsigned mhz = 1552, uv = 806250;
 static unsigned capped;
 static int proc_write(const char *);
 static int proc_read(char *, int);
+static int proc_read_file(const char *, char *, int);
 static int load_module(void) { return 0; }
 #include <stdint.h>
 static int64_t plant(unsigned, uint64_t *);
 #define TEST_ROUND plant
 #include "miflab.c"
+/* eight lanes with known windows; offsets are sign and magnitude */
+static char shot_line[400];
+static int fake_shot(const char *s)
+{
+	static const int win[3][8][2] = {
+		{ {16,17},{20,20},{14,18},{19,19},{18,19},{17,11},{21,21},{17,18} },
+		{ {16,22},{17,23},{15,22},{16,23},{16,24},{16,24},{15,22},{18,25} },
+		{ {9,12},{9,12},{9,12},{9,12},{9,12},{9,12},{9,12},{7,12} } };
+	int f, v, p, n, off[3][8] = { 0 }, bad[2] = { 0 };
+	unsigned ch, reg, mask, val;
+	if (sscanf(s, "shot %d %d %d%n", &f, &v, &p, &n) != 3) return -EINVAL;
+	for (s += n; sscanf(s, " c%u.%x:%x:%x%n", &ch, &reg, &mask, &val, &n) == 4; s += n)
+		for (int l = 0; l < 2; l++) {
+			int k = reg == 0x30 ? 0 : reg == 0x20 ? 1 : 2, c = k == 2 ? (val >> 6 * l & 63) : (val >> 8 * l & 255);
+			off[k][ch * 2 + l] = k == 2 ? c - 22 : c & 0x80 ? -(c & 0x7f) : c;
+		}
+	if (*s) return -EINVAL;
+	for (int k = 0; k < 3; k++)
+		for (int i = 0; i < 8; i++) {
+			int shrink = (f - 1552) / 64;
+			if (off[k][i] < shrink - win[k][i][0] || off[k][i] > win[k][i][1] - shrink) bad[i & 1] += 3;
+		}
+	snprintf(shot_line, sizeof shot_line, "err=0 warm=0 lane0=%d lane1=%d dq=%04x beat=0008 in_ram=%d reading=0 passes=%d us=%d dll=2e805f07\n",
+		 bad[0], bad[1], (bad[0] ? 4 : 0) | (bad[1] ? 0x2000 : 0), bad[0] + bad[1], p * 6, 700 * (p + 4));
+	return 0;
+}
+static int proc_read_file(const char *path, char *b, int n)
+{
+	return strcmp(path, "/proc/inferno_shot") ? proc_read(b, n) : snprintf(b, n, "%s", shot_line);
+}
 static int proc_write(const char *s)
 {
+	if (!strncmp(s, "shot ", 5))
+		return fake_shot(s);
 	if (!strncmp(s, "set", 3)) {
 		unsigned f, v; sscanf(s, "set %u %u", &f, &v);
 		if (f == 1632) return -EIO;

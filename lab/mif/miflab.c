@@ -7,6 +7,7 @@
  *   miflab try MHZ [mV]         stock, then one step, compared
  *   miflab climb FROM TO [mV]   16 MHz at a time, stops at the first problem
  *   miflab proof MHZ [mV]       is the step real? RAM chips' own count, bandwidth
+ *   miflab sweep MHZ [MHZ ...]  how far each byte lane's signal timing can move
  *   miflab stock                back to stock now
  *
  * The GPU makes the RAM traffic and checks the data, because it moves far more
@@ -76,9 +77,9 @@ static int proc_write(const char *s)
 	return r;
 }
 
-static int proc_read(char *b, int size)
+static int proc_read_file(const char *path, char *b, int size)
 {
-	int f = open(PROC, O_RDONLY), n = 0, r;
+	int f = open(path, O_RDONLY), n = 0, r;
 	if (f < 0)
 		return -errno;
 	while ((r = read(f, b + n, size - 1 - n)) > 0)
@@ -86,6 +87,11 @@ static int proc_read(char *b, int size)
 	b[n] = 0;
 	close(f);
 	return n;
+}
+
+static int proc_read(char *b, int size)
+{
+	return proc_read_file(PROC, b, size);
 }
 
 static int load_module(void)
@@ -659,7 +665,7 @@ static void show(const struct result *r, const struct result *s)
 }
 
 /* ---- commands --------------------------------------------------------- */
-static int prepare(void)
+static int take_over(void)
 {
 	int r = load_module();
 	if (r) {
@@ -685,6 +691,14 @@ static int prepare(void)
 	r = proc_write("heat 0");
 	if (r)
 		say("The kernel still slows the RAM from heat level 4 (%s).\n", strerror(-r));
+	return 0;
+}
+
+static int prepare(void)
+{
+	int r = take_over();
+	if (r)
+		return r;
 	/* this kernel is older than MemAvailable */
 	long avail = 0, kb;
 	char line[128];
@@ -884,6 +898,205 @@ static int proof(int mhz, unsigned uv)
 	return 0;
 }
 
+/*
+ * Signal timing sweep. The module stops Android for some hundredths of a second
+ * per test, see mif_shot.h; here only the bookkeeping. The screen has to be off
+ * so that the display doesn't read the RAM meanwhile.
+ *
+ * Every channel has two byte lanes (a = even, b = odd bytes) with a delay of
+ * their own for writing and reading, trained at start-up for 1552 MHz. Move one
+ * lane at a time until its data goes wrong: a lane that still sits in the middle
+ * of its room has as much to the left as to the right.
+ */
+#define SWEEP_UV 900000
+
+struct shot {
+	int err;
+	unsigned warm, lane[2], dq, beat, in_ram, reading, passes, us, dll;
+};
+
+static const struct knob {
+	const char *name;
+	int reg, step, max, bits;
+} knobs[] = {
+	{ "write delay", 0x30, 2, 44, 8 },
+	{ "read delay", 0x20, 2, 44, 8 },
+	{ "read voltage", 0xc8, 1, 21, 6 },	/* absolute, 22 = as set at start-up */
+};
+#define KNOBS 3
+
+static int twos[KNOBS];		/* how the chip writes negative numbers */
+static int sweep_passes = 4;
+
+static int run_shot(int mhz, const char *regs, struct shot *s)
+{
+	char c[600], t[LIVE] = "";
+	int r;
+	snprintf(c, sizeof c, "shot %d %d %d%s", mhz, SWEEP_UV, sweep_passes, regs);
+	memset(s, 0, sizeof *s);
+	r = proc_write(c);
+	if (r)
+		return r;
+	r = proc_read_file("/proc/inferno_shot", t, sizeof t);
+	if (r < 0)
+		return r;
+	if (sscanf(t, "err=%d warm=%u lane0=%u lane1=%u dq=%x beat=%x in_ram=%u reading=%u passes=%u us=%u dll=%x",
+		   &s->err, &s->warm, &s->lane[0], &s->lane[1], &s->dq, &s->beat,
+		   &s->in_ram, &s->reading, &s->passes, &s->us, &s->dll) != 11)
+		return -EPROTO;
+	return s->err ? s->err : s->warm ? -EILSEQ : 0;
+}
+
+static unsigned knob_code(int k, int off)
+{
+	if (knobs[k].bits == 6)
+		return 22 + off;
+	return off >= 0 ? off : twos[k] ? off & 0xff : 0x80 | -off;
+}
+
+/* both lanes of channel ch, or of all with ch = -1 */
+static int knob_shot(int mhz, int k, int ch, int a, int b, struct shot *s)
+{
+	char regs[256];
+	int n = 0, bits = knobs[k].bits;
+	for (int c = 0; c < 4; c++)
+		if (ch < 0 || ch == c)
+			n += snprintf(regs + n, sizeof regs - n, " c%d.%x:%x:%x", c, knobs[k].reg,
+				      (1 << 2 * bits) - 1, knob_code(k, a) | knob_code(k, b) << bits);
+	return run_shot(mhz, regs, s);
+}
+
+/* 1 = usable. Nothing is assumed about the delay settings: they have to show it. */
+static int learn_sign(int k)
+{
+	struct shot s;
+	int r, ok[2];
+	for (twos[k] = 0; twos[k] < 2; twos[k]++) {
+		r = knob_shot(1552, k, -1, -8, -8, &s);
+		if (r)
+			return r;
+		ok[twos[k]] = !s.lane[0] && !s.lane[1];
+	}
+	twos[k] = ok[1];
+	r = knob_shot(1552, k, -1, knobs[k].max, knobs[k].max, &s);
+	if (r)
+		return r;
+	if (ok[0] != ok[1])
+		return 1;
+	say("  The %s setting doesn't act as expected (-8: %s, +%d: %u wrong), left out.\n", knobs[k].name,
+	    ok[0] ? "always clean" : "always wrong", knobs[k].max, s.lane[0] + s.lane[1]);
+	return 0;
+}
+
+static int sweep_lanes(int mhz, int k)
+{
+	int edge[4][2][2], r;
+	unsigned dq[4][2][2] = { 0 };
+	struct shot s;
+
+	for (int ch = 0; ch < 4; ch++)
+		for (int d = 0; d < 2; d++) {
+			int alive[2] = { 1, 1 };
+			edge[ch][0][d] = edge[ch][1][d] = knobs[k].max;
+			for (int off = knobs[k].step; off <= knobs[k].max && (alive[0] || alive[1]); off += knobs[k].step) {
+				int v = d ? off : -off;
+				unsigned bad[2] = { ~0u, ~0u };
+				for (int again = 0; again < 2; again++) {	/* wrong twice counts */
+					r = knob_shot(mhz, k, ch, alive[0] ? v : 0, alive[1] ? v : 0, &s);
+					if (r)
+						return r;
+					bad[0] = s.lane[0] ? bad[0] : 0;
+					bad[1] = s.lane[1] ? bad[1] : 0;
+					if (!bad[0] && !bad[1])
+						break;
+				}
+				for (int l = 0; l < 2; l++)
+					if (alive[l] && bad[l]) {
+						alive[l] = 0;
+						edge[ch][l][d] = off - knobs[k].step;
+						dq[ch][l][d] = s.dq >> 8 * l & 0xff;
+					}
+			}
+		}
+	say("  %s\n", knobs[k].name);
+	for (int ch = 0; ch < 4; ch++) {
+		say("   ");
+		for (int l = 0; l < 2; l++)
+			say(" ch%d%c -%d..+%d middle %+.1f (lines %02x %02x)", ch, 'a' + l, edge[ch][l][0],
+			    edge[ch][l][1], (edge[ch][l][1] - edge[ch][l][0]) / 2.0, dq[ch][l][0], dq[ch][l][1]);
+		say("\n");
+	}
+	return 0;
+}
+
+static int sweep(int n, char **mhz)
+{
+	struct shot s;
+	int r, use[KNOBS] = { 0, 0, 1 };
+
+	r = run_shot(1552, "", &s);
+	if (!r && s.us) {	/* about 30 ms per test, four rounds are the warm-up */
+		sweep_passes = 30000 / (s.us / (sweep_passes + 4) + 1);
+		sweep_passes = sweep_passes < 4 ? 4 : sweep_passes > 150 ? 150 : sweep_passes;
+		r = run_shot(1552, "", &s);
+	}
+	if (r)
+		return r;
+	say("One test: %u MB in %.0f ms\n", s.passes / 4, s.us / 1000.0);
+	for (int k = 0; k < 2; k++) {
+		use[k] = r = learn_sign(k);
+		if (r < 0)
+			return r;
+	}
+	for (int i = 0; i < n; i++) {
+		int f = atoi(mhz[i]), wrong = 0;
+		unsigned lanes[2] = { 0 }, dq = 0, beat = 0, ram = 0, mb = 0;
+		usleep(300000);
+		say("%d MHz at %.1f mV\n", f, SWEEP_UV / 1000.0);
+		sync();
+		for (int j = 0; j < 20; j++) {
+			r = run_shot(f, "", &s);
+			if (r)
+				return r;
+			wrong += s.lane[0] || s.lane[1];
+			lanes[0] += s.lane[0];
+			lanes[1] += s.lane[1];
+			dq |= s.dq;
+			beat |= s.beat;
+			ram += s.in_ram;
+			mb += s.passes / 4;
+		}
+		say("  timing as it is: %d of 20 tests wrong, %u MB (lane a %u, b %u, lines %04x, beats %04x, %u wrong in RAM), delay line %x\n",
+		    wrong, mb, lanes[0], lanes[1], dq, beat, ram, s.dll >> 8 & 0x1ff);
+		if (wrong > 5) {
+			say("  Too many errors to tell the lanes apart, stopping here.\n");
+			return 0;
+		}
+		for (int k = 0; k < KNOBS; k++)
+			if (use[k]) {
+				r = sweep_lanes(f, k);
+				if (r)
+					return r;
+			}
+	}
+	return 0;
+}
+
+static int screen(int on)
+{
+	char line[128] = "";
+	if (system(on ? "input keyevent 224" : "input keyevent 223"))
+		return -1;
+	sleep(3);
+	FILE *p = popen("dumpsys power | grep mWakefulness=", "r");
+	if (!p)
+		return -1;
+	if (!fgets(line, sizeof line, p))
+		line[0] = 0;
+	pclose(p);
+	return !!strstr(line, "Awake") == on ? 0 : -1;
+}
+
 static unsigned mv_arg(const char *a)
 {
 	return (unsigned)(ceil(atof(a) * 1000 / 6250 - 1e-6) * 6250);
@@ -893,7 +1106,7 @@ int main(int argc, char **argv)
 {
 	const char *cmd = argc > 1 ? argv[1] : "";
 	int is_try = !strcmp(cmd, "try") && argc >= 3, is_climb = !strcmp(cmd, "climb") && argc >= 4;
-	int is_proof = !strcmp(cmd, "proof") && argc >= 3;
+	int is_proof = !strcmp(cmd, "proof") && argc >= 3, is_sweep = !strcmp(cmd, "sweep") && argc >= 3;
 	struct result stock;
 	int r;
 
@@ -902,8 +1115,8 @@ int main(int argc, char **argv)
 		say("Stock.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | stock\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | stock\n");
 		return 2;
 	}
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
@@ -922,6 +1135,21 @@ int main(int argc, char **argv)
 	signal(SIGABRT, on_signal);
 	put("/sys/power/wake_lock", "miflab");
 	find_cpus();
+	if (is_sweep) {
+		say("The screen goes dark for about a minute. Leave the phone alone.\n");
+		if (screen(0)) {
+			say("The screen did not turn off, so nothing was tested.\n");
+			r = -EBUSY;
+		} else {
+			r = take_over();
+			if (!r && (r = sweep(argc - 2, argv + 2)))
+				say("  Stopped: %s (%d)\n", r == -EILSEQ ? "wrong data at stock speed" : strerror(-r), r);
+		}
+		leave();
+		screen(1);
+		say("Back at stock.\n");
+		return r ? 1 : 0;
+	}
 	cap_cpu();
 	gpu_find();
 	r = prepare();

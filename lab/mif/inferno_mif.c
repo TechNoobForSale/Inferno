@@ -19,6 +19,7 @@
  *                         700 MHz GPU on; "gpucap 1" puts that rule back
  *         "heat 0"        let the RAM stay fast up to its own heat level 4 instead
  *                         of 3, "heat 1" is Samsung's rule again
+ *         "shot ..."      one short test with everything else stopped, mif_shot.h
  *         "release"       stock, and let devfreq scale again
  *   read                  live registers, voltage and the counted clock
  */
@@ -143,7 +144,10 @@ static u64 opp_uv_for(u32 uv)
 	return off >= -100000 && off <= 150000 ? uv + off : uv;
 }
 
-/* Caller holds the driver lock and has checked that level 0 is running. */
+/*
+ * Caller holds the driver lock and has checked that level 0 is running. With
+ * r = NULL the clock is stock, and so is the voltage unless uv is given.
+ */
 static void switch_level0(unsigned int mhz, const struct mif_row *r, u32 uv)
 {
 	struct opp_row old_opp = opp[0];
@@ -156,10 +160,12 @@ static void switch_level0(unsigned int mhz, const struct mif_row *r, u32 uv)
 	old_con3[1] = phy_row[13];
 
 	exynos7420_cl_dvfs_stop(ID_MIF, 0);
-	if (r) {
-		opp[0].khz = mhz * 1000;
+	if (uv) {
 		opp[0].uv = opp_uv_for(uv);
 		F32(D_VOLT_MAX) = uv;
+	}
+	if (r) {
+		opp[0].khz = mhz * 1000;
 		pll_row->rate = mhz * 2000000UL;
 		pll_row->p = 3;
 		pll_row->m = mhz / 4;
@@ -188,7 +194,7 @@ static void switch_level0(unsigned int mhz, const struct mif_row *r, u32 uv)
 	phy_row[13] = old_con3[1];
 
 	/* The voltage loop only knows the stock rows, so it stays off in a step. */
-	if (!r && !F64(D_VOLT_OFFSET))
+	if (!uv && !F64(D_VOLT_OFFSET))
 		exynos7420_cl_dvfs_start(ID_MIF);
 }
 
@@ -240,6 +246,8 @@ static int do_set(unsigned int mhz, u32 uv)
 	mutex_unlock(lock);
 	return ret;
 }
+
+#include "mif_shot.h"
 
 static int do_hold(void)
 {
@@ -445,7 +453,7 @@ static int mif_show(struct seq_file *m, void *unused)
 static ssize_t mif_write(struct file *f, const char __user *ub, size_t n,
 			 loff_t *pos)
 {
-	char buf[48];
+	char buf[640];
 	unsigned int mhz, uv;
 	int ret = 0;
 
@@ -458,6 +466,8 @@ static ssize_t mif_write(struct file *f, const char __user *ub, size_t n,
 	mutex_lock(&op_lock);
 	if (!strncmp(buf, "hold", 4))
 		ret = do_hold();
+	else if (!strncmp(buf, "shot ", 5))
+		ret = do_shot(buf);
 	else if (!strncmp(buf, "stock", 5))
 		ret = do_stock();
 	else if (sscanf(buf, "heat %u", &mhz) == 1)
@@ -552,7 +562,7 @@ static int check_kernel(void)
 		return 6;
 
 	set_freq = (set_freq_t)sym[0].va;
-	return 0;
+	return shot_init();
 }
 
 static int __init inferno_mif_init(void)
@@ -575,6 +585,10 @@ static int __init inferno_mif_init(void)
 	}
 	if (!proc_create("inferno_mif", 0600, NULL, &mif_fops))
 		goto err;
+	if (!proc_create("inferno_shot", 0400, NULL, &shot_fops)) {
+		remove_proc_entry("inferno_mif", NULL);
+		goto err;
+	}
 	register_pm_notifier(&pm_nb);
 	register_reboot_notifier(&reboot_nb);
 	return 0;
@@ -588,12 +602,14 @@ static void __exit inferno_mif_exit(void)
 {
 	int i;
 
+	remove_proc_entry("inferno_shot", NULL);
 	remove_proc_entry("inferno_mif", NULL);
 	unregister_reboot_notifier(&reboot_nb);
 	unregister_pm_notifier(&pm_nb);
 	mutex_lock(&op_lock);
 	do_release();
 	mutex_unlock(&op_lock);
+	shot_free();
 	for (i = 0; i < 8; i++)
 		iounmap(ppmu[i]);
 }

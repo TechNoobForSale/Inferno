@@ -48,7 +48,7 @@ def mmio_r(uc, off, size, ud):
         ok = c >> 31 and pll_mhz() <= S['lockmax']
         if c >> 31 and not ok:
             S['spin'] += 1
-            if S['spin'] > 50: S['spin'] = 0; S['irq'] = True
+            if S['spin'] > 50 and not S.get('stopped'): S['spin'] = 0; S['irq'] = True
         return c | (1 << 29 if ok else 0)
     if off & 0xffff == 0x48 and off & 0xfff00000 in (0x10800000, 0x10900000, 0x10a00000, 0x10b00000) and off & 0xf0000 in (0x30000, 0x60000):
         return int(S['time'] * pll_mhz() / 2) & 0xffffffff          # counter at half MIF
@@ -60,6 +60,14 @@ def mmio_w(uc, off, size, v, ud):
     if off == PLL:
         assert S['mux'] == 'bus0', 'PLL touched while the memory runs from it'
         v &= ~(1 << 29)
+    if off == 0x10570214:                                    # the module's own switch, everything stopped
+        assert S.get('stopped') and S['bus0'] == 2 and S['ccore'] == 4
+        new = 'pll' if v >> 20 & 1 else 'bus0'
+        if new == 'pll' and S['mux'] == 'bus0':
+            assert mmio_r(u, PLL, 4, 0) >> 29 & 1
+            S['now'] = (pll_mhz(), S['uv'], snap())
+            S.setdefault('hist', []).append(S['now'] + ({k: v for k, v in regs.items() if k & 0xff0ff in (0x20020, 0x20030, 0x200b8)},))
+        S['mux'] = new
     regs[off] = v
 u.mmio_map(IO + 0x10000000, 0x1000000, lambda uc, o, s, d: mmio_r(uc, o + 0x10000000, s, d), None,
            lambda uc, o, s, v, d: mmio_w(uc, o + 0x10000000, s, v, d), None)
@@ -84,6 +92,8 @@ for i in range(29): w64(VA['clk'] + 16 * i + 8, CLK + 0x100 * i)
 for i, v in enumerate([837500, 812500, 756250, 700000, 662500] + [650000] * 8): w64(VA['opp'] + 24 * i + 16, v)
 w32(VA['off'], 31250)               # the owner's undervolt at the top level
 regs[PLL] = 1 << 31 | 388 << 16 | 3 << 8
+regs[0x10570214] = 0x00111100
+w64(VA['clk'] + 16, u_name := HEAP + 0xe080); u.mem_write(u_name, b'sclk_bus0_pll_mif\0')
 
 # ---- load the module ------------------------------------------------------
 elf = ELFFile(open(sys.argv[3], 'rb')); secs = list(elf.iter_sections()); at = {}; p = MOD
@@ -92,7 +102,16 @@ for i, s in enumerate(secs):
         p = (p + 0xfff) & ~0xfff; at[i] = p
         u.mem_write(p, s.data() if s['sh_type'] != 'SHT_NOBITS' else bytes(s['sh_size'])); p += s['sh_size']
 stubs, hooks, local = {}, {}, {}
+PHYS, PSIZE = 0x40000000, 56
+PAGE0 = 0xffffffbc00000000 + (PHYS >> 12) * PSIZE              # vmemmap
+DATA_SYM = dict(cpu_online_mask=0xffffffc000ab4e00, nr_cpu_ids=HEAP + 0xe000, memstart_addr=HEAP + 0xe008, contig_page_data=HEAP + 0xe010)
+w32(HEAP + 0xe000, 8); w64(HEAP + 0xe008, PHYS); w64(r64(0xffffffc000ab4e00), 1)
+REAL = ('memcpy', 'sscanf', 'strcmp', 'find_next_bit', '__sw_hweight64')                                  # run the kernel's own
+NC, BIG, PAGES = 0xffffff9000000000, 0xffffff9100000000, []
+u.mem_map(NC, 8 << 20); u.mem_map(BIG, 1 << 20)
+for i in range(8): u.mem_map(0xffffffc000000000 + (i << 29) + 0x18000000, 8 << 20)
 def stub(n):
+    if n in DATA_SYM: return DATA_SYM[n]
     if n not in stubs: stubs[n] = RET + 16 * (len(stubs) + 1); hooks[stubs[n]] = n
     return stubs[n]
 symtab = elf.get_section_by_name('.symtab')
@@ -164,11 +183,29 @@ def call(n):
     if n == 'seq_puts': seq.append(cstr(ga(1))); return 0
     if n == 'printk': log.append('printk ' + fmt(cstr(ga(0)), varargs(1)).strip()); return 0
     if n == '__copy_from_user': u.mem_write(ga(0), bytes(u.mem_read(ga(1), ga(2)))); return 0
-    if n == 'sscanf':
-        m = re.match(re.escape(cstr(ga(1))).replace('%u', r'(\d+)').replace('\\ ', ' '), cstr(ga(0)))
-        if not m: return 0
-        for i, x in enumerate(m.groups()): w32(ga(2 + i), int(x))
-        return len(m.groups())
+    if n == 'stop_machine': S['stopped'] = True; return ('jump', ga(0), ga(1))
+    if n == '__alloc_pages_nodemask':                        # spread over eight parts of the RAM
+        assert ga(1) == 4; k = len(PAGES)
+        phys = PHYS + (k * 5 % 8 << 29) + 0x18000000 + (k // 8 << 16); PAGES.append(phys)
+        return PAGE0 + ((phys >> 12) - (PHYS >> 12)) * PSIZE
+    if n == '__free_pages': PAGES.remove(PHYS + ((ga(0) - PAGE0) // PSIZE << 12)); return 0
+    if n == 'vzalloc': assert ga(0) <= 1 << 20; u.mem_write(BIG, bytes(1 << 20)); return BIG
+    if n == 'vmap':
+        prot = ga(3); assert ga(1) == 256 and prot >> 2 & 7 == 3, hex(prot)                # Normal, not cached
+        S['maps'] = S.get('maps', 0) + 1
+        ph = [(r64(ga(0) + 8 * i) - PAGE0) // PSIZE for i in range(256)]
+        S.setdefault('phys', {})[(S['maps'] - 1) % 8] = [PHYS + (x << 12) for x in ph]
+        return NC + ((S['maps'] - 1) % 8 << 20)
+    if n == 'vunmap': S['unmapped'] = S.get('unmapped', 0) + 1; return 0
+    if n == 'blkdev_get_by_dev':
+        if ga(0) != 8 << 20: return -6
+        for i in range(0, 0x400, 8): w64(HEAP + 0xe100 + i, HEAP + 0xf000)
+        return HEAP + 0xe100
+    if n == 'blkdev_put': S['disk_put'] = True; return 0
+    if n == 'msleep': u.mem_write(HEAP + 0xf000, bytes(0x1000)); return 0       # the storage request finishes
+    if n in ('clk_prepare', 'clk_enable', 'clk_disable', 'clk_unprepare') and ga(0) == CLK + 0x100:
+        S['bus0'] = S.get('bus0', 0) + (1 if n in ('clk_prepare', 'clk_enable') else -1); return 0
+    if n == 'exynos7_devfreq_ccore_set_freq.isra.4': S['ccore'] = ga(1); return 0
     if n == 'strncmp': return int(bytes(u.mem_read(ga(0), ga(2))) != bytes(u.mem_read(ga(1), ga(2))))
     if n == 'memcmp': return int(bytes(u.mem_read(ga(0), ga(2))) != bytes(u.mem_read(ga(1), ga(2))))
     if n == 'memset': u.mem_write(ga(0), bytes([ga(1) & 255]) * ga(2)); return ga(0)
@@ -210,11 +247,19 @@ def on_code(uc, addr, size, ud):
     n = hooks.get(addr)
     if not n: return
     direct = addr < RET and MOD <= addr < MOD + 0x100000       # a bl inside the module
+    if n in REAL and addr != sym[n]:
+        if direct: uc.reg_write(UC_ARM64_REG_LR, addr + 4)
+        uc.reg_write(UC_ARM64_REG_PC, sym[n]); return
     v = call(n)
     if v is None: return
+    if isinstance(v, tuple):
+        if direct: uc.reg_write(UC_ARM64_REG_LR, addr + 4)
+        uc.reg_write(X[0], v[2]); uc.reg_write(UC_ARM64_REG_PC, v[1]); return
     uc.reg_write(X[0], v & (1 << 64) - 1)
     uc.reg_write(UC_ARM64_REG_PC, addr + 4 if direct else uc.reg_read(UC_ARM64_REG_LR))
-u.hook_add(UC_HOOK_CODE, on_code)
+for a in [*hooks, *stubs.values()]: hooks.setdefault(a, None); u.hook_add(UC_HOOK_CODE, on_code, begin=a, end=a)
+spin = sym['samsung_pll145xx_set_rate']                                  # where a timer interrupt can arrive
+u.hook_add(UC_HOOK_CODE, lambda uc, a, n, d: S['irq'] and on_code(uc, a, n, d), begin=spin, end=spin + 0x200)
 
 ALLREG = X + [UC_ARM64_REG_X29, UC_ARM64_REG_X30, UC_ARM64_REG_SP, UC_ARM64_REG_NZCV, UC_ARM64_REG_PC]
 def run(f, *a, stack=STACK + 0xf0000):
@@ -299,6 +344,42 @@ def QOS(v):
 assert write('set 1600 850000') == 0 and write('cap 1464000') == 0 and write('set 1600 850000') == -11
 assert write('cap 0') == 0 and write('set 1600 850000') == 0 and write('stock') == 0
 
+# ---- one short test with everything stopped --------------------------------
+def bad_read(uc, acc, addr, size, val, ud):
+    """byte lane 1 of channel 2 reads wrong data (right when read again) once its delay moves by 10 or more"""
+    if S['mux'] != 'pll' or S['now'][0] == 1552: return
+    w = regs.get(0x10a20030, 0) >> 8 & 0xff
+    if w >= 10 and not addr & 0xfff: u.mem_write(addr, bytes([u.mem_read(addr, 1)[0]]) + bytes([u.mem_read(addr + 1, 1)[0] ^ 4]))
+u.hook_add(UC_HOOK_MEM_READ, bad_read, begin=NC, end=NC + (8 << 20) - 1)
+shown = lambda: (seq.clear(), run(local['shot_show'], 0, 0), ''.join(seq))[2]
+def shot(s):
+    S['hist'] = []; S['stopped'] = False; S['bus0'] = 0; S['cl'] = True
+    r = write(s); S['stopped'] = False
+    assert S['bus0'] == 0 and S.get('ccore', 0) == 0 and S['cl'] and S['uv'] == 806250; same()
+    if S['hist']: assert S['hist'][-1][:3] == (1552, S['hist'][0][1], [stock_row] * 4), S['hist'][-1]
+    assert not any(v for k, v in regs.items() if k & 0xff0ff in (0x20020, 0x20030)), 'offsets left behind'
+    return r
+for bad in ('shot 1552', 'shot 1540 900000 2', 'shot 1808 950000 2', 'shot 1808 900000 0', 'shot 1808 900000 2 c4.30:ff:1',
+            'shot 1808 900000 2 c0.4:ff:1', 'shot 1808 900000 2 junk'):
+    assert shot(bad) == -22 and not S['hist'], bad
+u.mem_write(HEAP + 0xf000, b'\1' * 0x1000)                             # storage busy at first
+assert shot('shot 1808 900000 2 c2.30:ff00:900 c1.20:ff:85\n') == 0; t = shown(); print(t)
+(mhz, uv, rows, ph), back = S['hist']
+assert (mhz, uv) == (1808, 900000) and rows[0][5] == 1808 and rows[0][1] != stock_row[1]
+assert ph[0x10a20030] == 0x900 and ph[0x10920020] == 0x85
+assert 'err=0 warm=0 lane0=0 lane1=0' in t and 'passes=2 ' in t
+assert len(PAGES) == 128 and len({p >> 29 for p in S['phys'][0]}) == 8
+assert shot('shot 1808 900000 1 c2.30:ff00:a00') == 0; t = shown(); print(t)
+assert 'err=0 warm=0 lane0=0 lane1=64 dq=0400 beat=0001 in_ram=0 reading=64' in t
+assert 'first pa=%x ' % S['phys'][0][0] in t
+assert shot('shot 1552 850000 1') == 0 and S['hist'][0][:3] == (1552, 850000, [stock_row] * 4)
+S['lockmax'] = 1700; x = shot('shot 1808 900000 1'); assert x == -5 and [h[0] for h in S['hist']] == [1552], (x, S['hist']); S['lockmax'] = 1904
+for i in range(4): regs[0x10890014 + i * 0x100000] = 1 << 17                 # background correction on: refuse
+assert shot('shot 1808 900000 1') == -6 and not S['hist']
+for i in range(4): regs[0x10890014 + i * 0x100000] = 0
+assert write('set 1600 850000') == 0 and write('stock') == 0
+print('stopped-phone tests passed')
+
 S['lockmax'] = 1700                                                   # a PLL that will not lock
 assert write('set 1712 875000') == -5, 'no-lock step must fail'
 assert S['now'] == (1552, 806250, [stock_row] * 4) and S['cl']; same()
@@ -314,4 +395,5 @@ assert write('set 1600 850000') == 0 and S['now'][0] == 1600          # unloadin
 run(local['pm_event'], 0, 3, 0); assert S['now'][0] == 1552 and r32(PF + 0x1a0) == 1464000 and r64(HEAT + 0x18) == CHECK
 assert write('hold') == 0 and write('set 1600 850000') == 0
 run(local['inferno_mif_exit']); assert S['now'] == (1552, 806250, [stock_row] * 4) and not held; same()
+assert not PAGES and S['unmapped'] == 8 and S['disk_put']
 print('all emulator checks passed')
