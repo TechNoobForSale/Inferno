@@ -7,8 +7,8 @@ usage: bake.py --limits Image Image.out
 --limits only lifts the two limits that hold the RAM at 1464 MHz. All speeds, timings and
 voltages stay Samsung's, no code is added.
 
---fast also adds a new top speed, 1744 to 1904 MHz in steps of 16. No speed above 1552 MHz
-has proven stable under a full 3D load so far, see docs/findings.md.
+--fast also adds a new top speed, 1744 to 1904 MHz in steps of 16. 1872 and 1856 MHz failed
+under a full 3D load on the test phone, 1792 MHz passed, see docs/findings.md.
 
 --capped starts at 1552 MHz at most, until somebody writes the new speed in kHz to
 /sys/class/devfreq/exynos7-devfreq-mif/max_freq. Use it for anything that goes on a phone.

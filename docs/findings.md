@@ -60,7 +60,7 @@ RAM runs from the second PLL, 83,750 round trips were clean. In the kernel this 
 
 | Speed | Results with centred lanes, 900 mV unless noted |
 |---:|---|
-| 1792 | 988 GB clean with Samsung's delays. 3DMark: not run yet |
+| 1792 | 988 GB clean with Samsung's delays. **3DMark Slingshot Extreme Unlimited passed**, longer use is being tested (section 9) |
 | 1856 | 503 GB clean. **3DMark ran through once and froze the phone the second time** (section 9) |
 | 1872 | Always clean in memory tests: 340, 496 and 503 GB with the module, 990 GB with the first finished kernel, which gave it 1000 mV by mistake. **Crashed twice in 3DMark** (section 9) |
 | 1888 | 340 GB clean |
@@ -69,7 +69,8 @@ RAM runs from the second PLL, 83,750 round trips were clean. In the kernel this 
 | 1936 | Always failed: after 23 and 196 GB at 900 mV, after 300 GB at 950 mV |
 
 The limit moves a little from start to start, probably because the bootloader trains slightly differently each time.
-**These are memory tests. No speed above 1552 MHz has survived repeated 3DMark runs so far**, so none of them is proven for daily use.
+**The amounts of data are memory tests, and those are not enough.** 1792 MHz is the only speed above 1552 MHz that has not failed in
+3DMark so far. It is not proven for daily use yet.
 
 Switching at 1856 MHz: 83,750 round trips to lower speeds without wrong data. At 1872 MHz: 83,600 round trips to lower speeds with each lane's own delays, 55,900 with the shared delays, and
 58,009 with the finished kernel's own code. No wrong data in any of them.
@@ -119,6 +120,7 @@ brought the phone down:
 |---|---|---|
 | 1872 MHz, 1000 mV | 0 of 2 runs passed | Kernel panic, a pointer had lost one byte. Then a restart without any message, 30 seconds into graphics test 1 |
 | 1856 MHz, 900 mV | 1 of 2 runs passed | Froze in graphics test 2 |
+| 1792 MHz, 900 mV | Passed, in the heavier Extreme version | 434 seconds at 1792 MHz, no drop to a lower speed because of heat |
 | 1552 MHz, Samsung's limits lifted | 1 of 1 run passed | |
 
 - **Heat wasn't it.** The bootloader read 59, 57 and 52 °C right after the three restarts.
@@ -141,7 +143,8 @@ a 2 MB ring, and the bootloader starts at its beginning again.
 ### What the lifted limits bring at 1552 MHz
 
 Slingshot Unlimited, single runs: graphics test 1 went from 13.2 to 14.26 fps (+8 %). Test 2 depends on the shaders and
-stayed the same (6.56 and 6.65 fps).
+stayed the same (6.56 and 6.65 fps). In Slingshot Extreme, which renders at a higher resolution, 1792 MHz brought no significant
+gain: the shaders are the limit there.
 
 ## 10. Voltage apps show wrong RAM voltages after the update
 

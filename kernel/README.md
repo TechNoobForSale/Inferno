@@ -4,8 +4,8 @@
 into Inferno. There are two ways to build it:
 
 - `--limits` only lifts Samsung's two 1464 MHz limits. 125 bytes change, most of them in the kernel's name. No new code.
-- `--fast MHZ` also adds a faster RAM step, with 400 bytes of new code in unused padding. **No speed above 1552 MHz has proven
-  stable in 3DMark so far**, see [findings](../docs/findings.md), section 9.
+- `--fast MHZ` also adds a faster RAM step, with 400 bytes of new code in unused padding. **1872 and 1856 MHz
+  failed in 3DMark. 1792 MHz passed and is still being tested**, see [findings](../docs/findings.md), section 9.
 
 | File | |
 |---|---|
