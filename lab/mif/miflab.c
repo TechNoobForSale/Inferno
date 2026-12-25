@@ -29,6 +29,8 @@
  *                               during every test, so wrong data harms nothing
  *   miflab kernel [MIN]         for a kernel with 1872 MHz built in, without the module: 1552
  *                               against 1872, then switching through the kernel's own limits
+ *   miflab game [MIN] [MHZ]     the same kernel under the load of a 3D game: CPU and GPU at full
+ *                               speed, pointers, sudden pauses. Gets hot. 1552 first, then 1872
  *   miflab sleep [MIN] [MHZ]    the same kernel: fills memory, goes on in the background and
  *                               checks it after every sleep; miflab report shows the result
  *   miflab stock                back to stock now
@@ -2770,6 +2772,264 @@ static int kernel_test(int mins)
 }
 
 /*
+ * What a 3D game does and the steady tests don't: CPU at full speed next to a full GPU,
+ * small random reads through pointers, loads that stop and start together, RAM that
+ * dozes off for moments. The first finished kernel passed everything else and then lost
+ * one byte of a kernel pointer in 3DMark.
+ *
+ * Six threads mix four jobs at random: blocks written and compared, a chain of pointers
+ * where each link proves the next one before it is followed, arithmetic without memory
+ * (wrong there = the CPU, not the RAM), and pauses.
+ */
+#define GAME_HOT	85
+#define GAME_COOL	68
+#define NODES		(1 << 18)	/* 16 MB of 64 byte lines per thread */
+
+struct node {
+	struct node *next;
+	uint64_t key, proof, fill[5];
+};
+struct game {
+	int id, cpu;
+	char *mem;
+	uint64_t bytes, links, sums;
+};
+static const char *game_job;		/* the one that found something */
+static volatile int game_hush;		/* everybody pauses */
+
+static uint64_t proof_of(const struct node *n, uint64_t next, uint64_t key)
+{
+	return mix(next ^ key ^ (uintptr_t)n * 0x9e3779b97f4a7c15ULL);
+}
+
+static void game_wrong(const char *job, const struct game *g, const void *p, uint64_t want, uint64_t got)
+{
+	uint64_t pa = p ? phys(p) : 0;
+	/* the bad cell of the first test phone */
+	if ((pa & ~7ULL) == 0x859e1728 && (want ^ got) == 1 << 20) {
+		say("  (the known bad cell of the first test phone, doesn't count)\n");
+		*(volatile uint64_t *)p = want;
+		return;
+	}
+	if (__sync_lock_test_and_set(&stop_all, 1))
+		return;
+	game_job = job;
+	say("  WRONG in %s, core %d, address %09llx: wanted %016llx got %016llx, read again %016llx\n", job,
+	    cpu_order[g->cpu], (unsigned long long)pa, (unsigned long long)want, (unsigned long long)got,
+	    p ? (unsigned long long)*(const volatile uint64_t *)p : 0ULL);
+	say("  at that moment: hottest sensor %d C, RAM heat level %d\n", hottest(), ram_level());
+}
+
+static double crunch(int id)
+{
+	double a[8];
+	for (int i = 0; i < 8; i++)
+		a[i] = 1 + id + i * 0.125;
+	for (int k = 0; k < 60000; k++)
+		for (int i = 0; i < 8; i++)
+			a[i] = a[i] * 0.999999 + 1.0 / 1024;
+	double t = 0;
+	for (int i = 0; i < 8; i++)
+		t += a[i];
+	return t;
+}
+
+static void *game_thread(void *arg)
+{
+	struct game *g = arg;
+	struct node *n = (struct node *)g->mem;
+	uint64_t *blk = (uint64_t *)(g->mem + NODES * sizeof *n);
+	uint64_t seed = mix(g->id * 77 + 1 + (uint64_t)(now() * 1e6));
+	double sum = crunch(g->id);
+
+	pin(g->cpu);
+	/* one ring through all lines in random order */
+	uint32_t *at = malloc(NODES * sizeof *at);
+	if (!at)
+		return NULL;
+	for (uint32_t i = 0; i < NODES; i++)
+		at[i] = i;
+	for (uint32_t i = NODES - 1; i > 0; i--) {
+		seed = mix(seed + 0x9e3779b97f4a7c15ULL);
+		uint32_t j = seed % i, t = at[i];
+		at[i] = at[j];
+		at[j] = t;
+	}
+	for (uint32_t i = 0; i < NODES; i++) {
+		struct node *p = n + at[i];
+		p->next = n + at[(i + 1) % NODES];
+		p->key = seed + i;
+		p->proof = proof_of(p, (uintptr_t)p->next, p->key);
+	}
+	free(at);
+	struct node *p = n;
+	while (!stop_all && !finish) {
+#ifdef GAME_PLANT
+		GAME_PLANT(g->id, n, blk);
+#endif
+		while ((rest || game_hush) && !stop_all && !finish)
+			usleep(rest ? 20000 : 200);
+		seed = mix(seed + 0x9e3779b97f4a7c15ULL);
+		switch (seed & 3) {
+		case 0:					/* 2 MB written, then compared */
+			for (int i = 0; i < 2 * MB / 8; i++)
+				blk[i] = seed + i * 0x9e3779b97f4a7c15ULL;
+			for (int i = 0; i < 2 * MB / 8 && !stop_all; i++) {
+				uint64_t v = ((volatile uint64_t *)blk)[i], w = seed + i * 0x9e3779b97f4a7c15ULL;
+				if (v != w)
+					game_wrong("written blocks", g, blk + i, w, v);
+			}
+			g->bytes += 4 * MB;
+			break;
+		case 1:					/* the ring */
+			for (int i = 0; i < 40000 && !stop_all; i++) {
+				uint64_t next = (uintptr_t)*(struct node *volatile *)&p->next;
+				uint64_t key = *(volatile uint64_t *)&p->key, pr = *(volatile uint64_t *)&p->proof;
+				if (pr != proof_of(p, next, key)) {
+					game_wrong("pointers", g, p, proof_of(p, next, key), pr);
+					say("  the line said: next %016llx, key %016llx; the ring is at %016llx\n",
+					    (unsigned long long)next, (unsigned long long)key, (unsigned long long)(uintptr_t)n);
+					break;
+				}
+				if (!(i & 7)) {
+					p->key = key + 1;
+					p->proof = proof_of(p, next, key + 1);
+				}
+				p = (struct node *)(uintptr_t)next;
+			}
+			g->links += 40000;
+			break;
+		case 2:
+			for (int i = 0; i < 4 && !stop_all; i++) {
+				double t = crunch(g->id);
+				uint64_t a, b;
+				memcpy(&a, &sum, 8);
+				memcpy(&b, &t, 8);
+				if (a != b)
+					game_wrong("arithmetic", g, NULL, a, b);
+				g->sums++;
+			}
+			break;
+		default:
+			usleep(50 + (seed >> 8) % 3000);
+		}
+	}
+	return NULL;
+}
+
+static int game(int secs, long khz)
+{
+	pthread_t th[6];
+	struct game g[6];
+	int n = ncpu < 6 ? ncpu : 6, hot = -1, level = -1, looks = 0, slow = 0, fault = 0;
+	uint64_t gbytes = 0, bytes = 0, links = 0, sums = 0, seed = 1;
+	unsigned round = 0;
+	char fast[96];
+
+	snprintf(fast, sizeof fast, "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_cur_freq", cpu_order[0]);
+	sync();
+	if (hold(khz)) {
+		say("This kernel does not take %ld MHz.\n", khz / 1000);
+		return 3;
+	}
+	usleep(100000);
+	gpu_fix(gpu_top);
+	stop_all = finish = rest = game_hush = 0;
+	for (int i = 0; i < n; i++) {
+		size_t size = NODES * sizeof(struct node) + 2 * MB;
+		g[i] = (struct game){ .id = i, .cpu = i };
+		g[i].mem = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (g[i].mem == MAP_FAILED) {
+			say("Not enough free memory, close some apps.\n");
+			stop_all = 1;
+			n = i;
+			break;
+		}
+		pthread_create(&th[i], NULL, game_thread, &g[i]);
+	}
+	if (stop_all)
+		fault = 1;
+	double worked = 0, t0 = now(), last = t0, told = t0, t;
+	while (!stop_all && !fault && worked < secs && (t = now()) - t0 < 4 * secs) {
+		if (!rest)
+			worked += t - last;
+		last = t;
+		int h = hottest(), l = ram_level();
+		hot = h > hot ? h : hot;
+		level = l > level ? l : level;
+		rest = rest ? h > GAME_COOL : h >= GAME_HOT;
+		looks++;
+		slow += freq_get("cur_freq") != khz;
+		if (t - told >= 15) {
+			told = t;
+			say("  %.0f s: nothing wrong, %d C, RAM heat level %d, big cores at %ld MHz\n", t - t0, h, l,
+			    get_num(fast) / 1000);
+		}
+		if (rest) {
+			usleep(100000);
+			continue;
+		}
+		double until = now() + 0.1;
+		while (now() < until && !stop_all && !fault) {
+			int64_t bad = gpu_ok ? TEST_ROUND(round++, &gbytes) : (usleep(20000), 0);
+			if (bad < 0)
+				fault = 1;
+			if (bad > 0) {
+				stop_all = 1;
+				game_job = "the GPU's memory";
+			}
+		}
+		/* everything stops and starts at once */
+		seed = mix(seed + 0x9e3779b97f4a7c15ULL);
+		game_hush = 1;
+		usleep(500 + seed % 20000);
+		game_hush = 0;
+	}
+	hold(OLD_KHZ);
+	finish = 1;
+	for (int i = 0; i < n; i++) {
+		pthread_join(th[i], NULL);
+		bytes += g[i].bytes;
+		links += g[i].links;
+		sums += g[i].sums;
+		munmap(g[i].mem, NODES * sizeof(struct node) + 2 * MB);
+	}
+	say("  %.0f s: GPU %.0f GB, CPU %.0f GB, %.1f million pointers, %.1f thousand sums, up to %d C, RAM heat level %d\n",
+	    now() - t0, gbytes / 1e9, bytes / 1e9, links / 1e6, sums / 1e3, hot, level);
+	if (slow)
+		say("  the kernel lowered the RAM %d %% of the time\n", slow * 100 / (looks ? looks : 1));
+	if (stop_all && game_job) {
+		say(strcmp(game_job, "arithmetic") ? "  FAILED in %s\n" :
+		    "  FAILED in %s: that is the CPU itself, not the RAM. Is it undervolted?\n", game_job);
+		return 1;
+	}
+	if (fault) {
+		say("  FAILED: the GPU did not finish its work.\n");
+		return 3;
+	}
+	say("  PASSED\n");
+	return 0;
+}
+
+static int game_test(int mins, long only)
+{
+	int r = 0;
+
+	if (only != FAST_KHZ) {
+		say("%d MHz, full CPU and GPU load\n", OLD_KHZ / 1000);
+		r = game(only ? MINUTE * mins : MINUTE, OLD_KHZ);
+		if (r)
+			say("  That was Samsung's own speed, so it isn't the overclock.\n");
+		cool_down(50, 90);
+	}
+	if (!r && only != OLD_KHZ) {
+		say("%d MHz, full CPU and GPU load\n", FAST_KHZ / 1000);
+		r = game(MINUTE * mins, FAST_KHZ);
+	}
+	return r;
+}
+
+/*
  * Memory over sleep and idle. Runs in the background without a wake lock, so the
  * phone does what it always does with the screen off: deep idle, screen-off music,
  * and real sleep once the cable is out.
@@ -2904,7 +3164,7 @@ int main(int argc, char **argv)
 	int is_hop = !strcmp(cmd, "hop") && argc >= 3;
 	int is_rl = !strcmp(cmd, "rltest"), is_quiet = !strcmp(cmd, "quiet"), is_lines = !strcmp(cmd, "lines");
 	int is_latency = !strcmp(cmd, "latency"), is_nudge = !strcmp(cmd, "nudge"), is_vref = !strcmp(cmd, "vref"), is_cells = !strcmp(cmd, "cells") || (!strcmp(cmd, "cell") && argc >= 3), is_hunt = !strcmp(cmd, "hunt"), is_shared = !strcmp(cmd, "shared");
-	int is_kernel = !strcmp(cmd, "kernel"), is_sleep = !strcmp(cmd, "sleep");
+	int is_game = !strcmp(cmd, "game"), is_kernel = is_game || !strcmp(cmd, "kernel"), is_sleep = !strcmp(cmd, "sleep");
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
@@ -2919,7 +3179,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && !is_vref && !is_cells && !is_hunt && !is_shared && !is_kernel && !is_sleep && strcmp(cmd, "unnudge") && strcmp(cmd, "report")) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | cell ADDRESS [TURNS] | hunt [MINUTES] | shared [MHZ [DELAY]] | kernel [MIN] | sleep [MIN] [MHZ] | report | stock\n   options: ram=mV shift=7 rshift=3 (one write and one read delay for all lanes) vref2=-2 (channel 2 down two steps)\n");
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | cell ADDRESS [TURNS] | hunt [MINUTES] | shared [MHZ [DELAY]] | kernel [MIN] | game [MIN] [MHZ] | sleep [MIN] [MHZ] | report | stock\n   options: ram=mV shift=7 rshift=3 (one write and one read delay for all lanes) vref2=-2 (channel 2 down two steps)\n");
 		return 2;
 	}
 	if (!strcmp(cmd, "unnudge")) {
@@ -3019,7 +3279,7 @@ int main(int argc, char **argv)
 		return r ? 1 : 0;
 	}
 	load_tune();
-	if (!is_hunt)
+	if (!is_hunt && !is_game)
 		cap_cpu();
 	if (is_hunt) {
 		r = hunt(argc > 2 && atoi(argv[2]) > 0 ? atoi(argv[2]) : 6);
@@ -3043,7 +3303,9 @@ int main(int argc, char **argv)
 	gpu_find();
 	r = prepare();
 	if (is_kernel) {
-		if (!r)
+		if (!r && is_game)
+			r = game_test(argc > 2 && atoi(argv[2]) > 0 ? atoi(argv[2]) : 5, argc > 3 ? atol(argv[3]) * 1000 : 0);
+		else if (!r)
 			r = kernel_test(argc > 2 && atoi(argv[2]) > 0 ? atoi(argv[2]) : 5);
 		leave();
 		say("The kernel's own limits are back.\n");

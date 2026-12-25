@@ -32,7 +32,24 @@ static int freq_put(const char *n, long v)
 static int64_t plant(unsigned, uint64_t *);
 #define TEST_ROUND plant
 static void cell_plant(char *, int);
+/* PLANT=pointer or block: one bit lost after 3 s in the full load test */
+static void game_plant(int id, void *ring, uint64_t *blk);
+#define GAME_PLANT game_plant
 #include "miflab.c"
+static void game_plant(int id, void *ring, uint64_t *blk)
+{
+	static double t0;
+	const char *what = getenv("PLANT");
+	if (id || !what)
+		return;
+	if (!t0)
+		t0 = now();
+	if (now() - t0 < 3)
+		return;
+	for (int i = 0; i < NODES && *what == 'p'; i++)
+		*(uint64_t *)&((struct node *)ring)[i].next &= ~(1ULL << 24 | 1ULL << 25 | 1ULL << 26);
+	(void)blk;
+}
 /* one cell that loses its 1 now and then while refreshed slowly */
 static void cell_plant(char *page, int normal)
 {
