@@ -59,7 +59,7 @@ static struct {
 	int go, over, back;
 	/* results */
 	int err ____cacheline_aligned;
-	u32 warm_bad, us, dll;
+	u32 warm_bad, us, dll, disp;
 	struct shot_tally t[SHOT_CPUS] ____cacheline_aligned;
 } sh;
 
@@ -67,6 +67,7 @@ static struct page *shot_block[SHOT_CPUS * SHOT_BLOCKS];
 static u64 *shot_mem[SHOT_CPUS];
 static struct block_device *shot_disk[SHOT_DISKS];
 static struct clk *shot_bus0;
+static void __iomem *disp_status;	/* power domain of the display */
 
 static int (*mif_preset)(void *data, int level, int set) = (void *)VA_PRESET;
 static void (*ccore_set)(int old, int level) = (void *)VA_CCORE;
@@ -187,6 +188,9 @@ static int shot_enter(void)
 	u32 drex[5], con3[2];
 	int i;
 
+	sh.disp = readl(disp_status);
+	if (sh.disp & 0xf)		/* it reads the RAM on its own */
+		return -EHOSTDOWN;
 	for (i = 0; i < SHOT_DISKS; i++)
 		if (shot_disk[i] && part_in_flight(&shot_disk[i]->bd_disk->part0))
 			return -EBUSY;
@@ -468,9 +472,9 @@ static int shot_show(struct seq_file *m, void *unused)
 		if (t->dq && first < 0)
 			first = i;
 	}
-	seq_printf(m, "err=%d warm=%u lane0=%u lane1=%u dq=%04x beat=%04x in_ram=%u reading=%u passes=%u us=%u dll=%08x\n",
+	seq_printf(m, "err=%d warm=%u lane0=%u lane1=%u dq=%04x beat=%04x in_ram=%u reading=%u passes=%u us=%u dll=%08x disp=%x\n",
 		   sh.err, sh.warm_bad, a.lane[0], a.lane[1], a.dq, a.beat,
-		   a.in_ram, a.reading, a.passes, sh.us, sh.dll);
+		   a.in_ram, a.reading, a.passes, sh.us, sh.dll, sh.disp);
 	if (first >= 0)
 		seq_printf(m, "first pa=%lx want=%016lx got=%016lx\n",
 			   (unsigned long)sh.t[first].pa, (unsigned long)sh.t[first].want,
@@ -501,5 +505,6 @@ static int shot_init(void)
 	    strcmp(name, "sclk_bus0_pll_mif"))
 		return 7;
 	shot_bus0 = *(struct clk **)(VA_MIF_CLK + 24);
-	return 0;
+	disp_status = ioremap(0x105c4084, 4);
+	return disp_status ? 0 : 7;
 }

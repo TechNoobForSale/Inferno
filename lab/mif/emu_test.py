@@ -378,6 +378,7 @@ for i in range(4): regs[0x10890014 + i * 0x100000] = 1 << 17                 # b
 assert shot('shot 1808 900000 1') == -6 and not S['hist']
 for i in range(4): regs[0x10890014 + i * 0x100000] = 0
 assert write('set 1600 850000') == 0 and write('stock') == 0
+regs[0x105c4084] = 0xf; assert shot('shot 1808 900000 1') == -112 and not S['hist'] and 'disp=f' in shown(); regs[0x105c4084] = 0
 print('stopped-phone tests passed')
 
 S['lockmax'] = 1700                                                   # a PLL that will not lock

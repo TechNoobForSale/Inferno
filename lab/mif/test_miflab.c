@@ -18,6 +18,9 @@ static int64_t plant(unsigned, uint64_t *);
 static char shot_line[400];
 static int fake_shot(const char *s)
 {
+	static int lit = 6;	/* the user turns the screen off after a while */
+	if (lit && lit--)
+		return -EHOSTDOWN;
 	static const int win[3][8][2] = {
 		{ {16,17},{20,20},{14,18},{19,19},{18,19},{17,11},{21,21},{17,18} },
 		{ {16,22},{17,23},{15,22},{16,23},{16,24},{16,24},{15,22},{18,25} },

@@ -1082,19 +1082,28 @@ static int sweep(int n, char **mhz)
 	return 0;
 }
 
-static int screen(int on)
+/* The module itself looks at the display's power switch and refuses while it is on. */
+static int wait_dark(void)
 {
-	char line[128] = "";
-	if (system(on ? "input keyevent 224" : "input keyevent 223"))
-		return -1;
-	sleep(3);
-	FILE *p = popen("dumpsys power | grep mWakefulness=", "r");
-	if (!p)
-		return -1;
-	if (!fgets(line, sizeof line, p))
-		line[0] = 0;
-	pclose(p);
-	return !!strstr(line, "Awake") == on ? 0 : -1;
+	struct shot s;
+	char t[LIVE] = "";
+	int r = 0, asked = 0;
+	double t0 = now();
+
+	(void)!system("input keyevent 223 >/dev/null 2>&1");
+	while (now() - t0 < 45) {
+		sleep(1);
+		r = run_shot(1552, "", &s);
+		if (r != -EHOSTDOWN)
+			return r;
+		if (!asked && now() - t0 > 4) {
+			say("The screen is still on. Turn it off with the power button now.\n");
+			asked = 1;
+		}
+	}
+	proc_read_file("/proc/inferno_shot", t, sizeof t);
+	say("The display never switched off, so nothing was tested.\n%s", t);
+	return r;
 }
 
 static unsigned mv_arg(const char *a)
@@ -1137,16 +1146,14 @@ int main(int argc, char **argv)
 	find_cpus();
 	if (is_sweep) {
 		say("The screen goes dark for about a minute. Leave the phone alone.\n");
-		if (screen(0)) {
-			say("The screen did not turn off, so nothing was tested.\n");
-			r = -EBUSY;
-		} else {
-			r = take_over();
-			if (!r && (r = sweep(argc - 2, argv + 2)))
-				say("  Stopped: %s (%d)\n", r == -EILSEQ ? "wrong data at stock speed" : strerror(-r), r);
-		}
+		r = take_over();
+		if (!r && !(r = wait_dark()))
+			r = sweep(argc - 2, argv + 2);
+		if (r)
+			say("  Stopped: %s (%d)\n", r == -EILSEQ ? "wrong data at stock speed" :
+			    r == -EHOSTDOWN ? "the screen is on" : strerror(-r), r);
 		leave();
-		screen(1);
+		(void)!system("input keyevent 224 >/dev/null 2>&1");
 		say("Back at stock.\n");
 		return r ? 1 : 0;
 	}

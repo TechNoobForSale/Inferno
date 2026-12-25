@@ -595,6 +595,7 @@ static int __init inferno_mif_init(void)
 err:
 	while (--i >= 0)
 		iounmap(ppmu[i]);
+	iounmap(disp_status);
 	return -ENOMEM;
 }
 
@@ -610,6 +611,7 @@ static void __exit inferno_mif_exit(void)
 	do_release();
 	mutex_unlock(&op_lock);
 	shot_free();
+	iounmap(disp_status);
 	for (i = 0; i < 8; i++)
 		iounmap(ppmu[i]);
 }
