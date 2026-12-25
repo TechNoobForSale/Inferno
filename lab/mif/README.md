@@ -34,6 +34,11 @@ RAM supply: the phone's device tree leaves out BUCK7 of the S2MPS15. In
 touches it if it reads 1050 to 1168.75 mV, goes up in 6.25 mV steps to at most
 1168.75 (LPDDR4 allows 1170) and puts it back on release, suspend and reboot.
 
+The stopped-phone tests (sweep, tune, table, levers, rltest) are blocked in miflab:
+they keep CPUs, storage and display off the RAM, but not audio, modem and Wi-Fi. One
+rltest run ended in loud noise from the speaker and a power-off.
+
+`miflab hop MHZ [mV] [MIN]`: switching test, stock first, then the step.
 `hop N LEVEL` (module): N switches from the top row to random lower levels and back.
 
 ```sh

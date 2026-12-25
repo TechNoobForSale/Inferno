@@ -12,6 +12,8 @@
  *                               proof use the result from then on
  *   miflab table                does the kernel's own speed table offer that shift?
  *   miflab untune               forget it
+ *   miflab hop MHZ [mV] [MIN]   speed switching: from the step to Samsung's lower speeds
+ *                               and back all the time, with the error test running
  *   miflab rltest [N]           why read latency 36 fails at 1552 MHz, from variant N on
  *   miflab levers FROM TO       what moves the limit: read latency, the RAM's own
  *                               voltage or the controller's? Android is stopped
@@ -334,8 +336,14 @@ static int ram_level(void)
 
 static void cool_down(int target, int max_secs)
 {
-	for (double t = now() + max_secs; now() < t && hottest() > target;)
+	double t0 = now();
+	for (int told = 0; now() - t0 < max_secs && hottest() > target;) {
 		usleep(200000);
+		if (!told && now() - t0 > 3) {
+			told = 1;	/* silence looks like a freeze */
+			say(" [cooling down, %d C now, goes on at %d C]\n", hottest(), target);
+		}
+	}
 }
 
 #include "gpu.h"
@@ -574,8 +582,31 @@ static void parse(const char *t, struct result *r)
 	r->counted = max / 1000.0 * (k < 1 ? 1 : k);
 }
 
+/* asks the module for speed changes in small portions, all through the error test */
+#define HOP_LEVEL 6		/* down to 543 MHz, the screen needs that much */
+static int hopping;
+static volatile int hop_err;
+static volatile unsigned hops;
+
+static void *hop_thread(void *p)
+{
+	while (!stop_all && !finish) {
+		int r = rest ? 0 : proc_write("hop 50 6");
+		if (r && r != -EAGAIN) {
+			hop_err = r;
+			break;
+		}
+		if (!r && !rest)
+			hops += 50;
+		usleep(r || rest ? 100000 : 500);
+	}
+	return p;
+}
+
 static int measure(struct result *r, int secs, int step)
 {
+	pthread_t hopper;
+	double told;
 	char live[LIVE] = "", end[LIVE] = "";
 	pthread_t th[MAXT];
 	struct errs e[MAXT];
@@ -605,11 +636,21 @@ static int measure(struct result *r, int secs, int step)
 	}
 	/* secs of real work; resting does not count, but three times is enough */
 	double worked = 0, t0 = now(), last = t0, t;
+	told = t0;
+	hops = hop_err = 0;
+	if (hopping)
+		pthread_create(&hopper, NULL, hop_thread, NULL);
 	unsigned round = 0;
 	while (!r->fault && worked < secs && (t = now()) - t0 < 3 * secs && !stop_all) {
 		if (!rest)
 			worked += t - last;
 		last = t;
+		if (hop_err)
+			r->fault = 1;
+		if (hopping && t - told >= 30) {
+			told = t;
+			say("  %.0f s: %u round trips, nothing wrong, %d C\n", t - t0, hops, hottest());
+		}
 		hot = hottest();
 		if (hot > r->hot)
 			r->hot = hot;
@@ -639,6 +680,8 @@ static int measure(struct result *r, int secs, int step)
 	if (stop_all)
 		proc_write("stock");	/* first thing after a wrong bit */
 	finish = 1;
+	if (hopping)
+		pthread_join(hopper, NULL);
 	r->gb = gbytes / 1e9;
 	for (int i = 0; i < n; i++) {
 		pthread_join(th[i], NULL);
@@ -673,6 +716,8 @@ static void show(const struct result *r, const struct result *s)
 		say("  (GPU at %d MHz plus the big cores)\n", r->gpu_mhz);
 	say("  %llu wrong in %.0f GB, hottest sensor %d C, battery %.1f C, RAM heat level %d (limit 5)\n",
 	    (unsigned long long)r->bad, r->gb, r->hot, r->batt / 10.0, r->level);
+	if (hopping)
+		say("  %u round trips down to 543 MHz or higher%s\n", hops, hop_err ? ", the PLL gave up" : "");
 	if (r->left_at)
 		say("  the kernel lowered the RAM to %d MHz\n", r->left_at);
 }
@@ -867,7 +912,9 @@ static int step(unsigned mhz, unsigned uv, int secs, const struct result *stock)
 	proc_write("stock");
 	show(&r, stock);
 	if (e == 1)
-		say("  FAILED: the memory returned wrong data. Restart the phone before using it.\n");
+		say("  FAILED: the memory returned wrong data. Turn the phone fully off for a minute before using it.\n");
+	else if (e == 3 && hop_err)
+		say("  FAILED: a speed change went wrong (%s).\n", strerror(-hop_err));
 	else if (e == 3)
 		say("  FAILED: the GPU did not finish its work.\n");
 	else if (e == 2)
@@ -1620,6 +1667,7 @@ int main(int argc, char **argv)
 	int is_try = !strcmp(cmd, "try") && argc >= 3, is_climb = !strcmp(cmd, "climb") && argc >= 4;
 	int is_proof = !strcmp(cmd, "proof") && argc >= 3, is_sweep = !strcmp(cmd, "sweep") && argc >= 3;
 	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
+	int is_hop = !strcmp(cmd, "hop") && argc >= 3;
 	int is_rl = !strcmp(cmd, "rltest");
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
@@ -1634,8 +1682,8 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | untune | stock\n   options: rl36 ram=mV mv=mV\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | untune | stock\n   options: rl36 ram=mV mv=mV\n");
 		return 2;
 	}
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
@@ -1654,6 +1702,10 @@ int main(int argc, char **argv)
 	signal(SIGABRT, on_signal);
 	put("/sys/power/wake_lock", "miflab");
 	find_cpus();
+	if ((is_sweep || is_tune || is_table || is_levers || is_rl) && !getenv("MIFLAB_STOP_TESTS")) {
+		say("Blocked: sound, modem and Wi-Fi still use the RAM during these tests, and one crashed the phone.\n");
+		return 2;
+	}
 	if (is_sweep || is_tune || is_table || is_levers || is_rl) {
 		say("Turn the screen off with the power button and leave the phone alone for some minutes.\n");
 		r = take_over();
@@ -1687,6 +1739,18 @@ int main(int argc, char **argv)
 	}
 	if (!r && is_try)
 		r = step(atoi(argv[2]), argc > 3 ? mv_arg(argv[3]) : 837500, 60, &stock);
+	if (!r && is_hop) {
+		int mins = argc > 4 ? atoi(argv[4]) : 5;
+		cool_down(COOL, 120);
+		say("Switching at stock first, for comparison\n");
+		hopping = 1;
+		r = measure(&stock, 60, 0);
+		show(&stock, NULL);
+		if (r)
+			say("  FAILED at stock already (%d), so it is not the overclock.\n", r);
+		else
+			r = step(atoi(argv[2]), argc > 3 ? mv_arg(argv[3]) : 900000, 60 * (mins < 1 ? 1 : mins), &stock);
+	}
 	if (!r && is_climb)
 		for (int f = atoi(argv[2]); f <= atoi(argv[3]) && !r; f += 16)
 			r = step(f, argc > 4 ? mv_arg(argv[4]) : 837500, 20, &stock);

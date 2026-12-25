@@ -64,6 +64,11 @@ static int proc_write(const char *s)
 {
 	if (!strncmp(s, "shot ", 5))
 		return fake_shot(s);
+	if (!strncmp(s, "hop ", 4)) {
+		static int left = 40;
+		usleep(5000);
+		return getenv("HOPFAIL") && mhz > 1552 && !left-- ? -EIO : 0;
+	}
 	if (!strncmp(s, "set", 3)) {
 		unsigned f, v; sscanf(s, "set %u %u", &f, &v);
 		if (f == 1632) return -EIO;
