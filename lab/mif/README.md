@@ -48,6 +48,9 @@ others 9 to 13 / 7 to 13. The wrong bits above 1900 MHz were on lines 10, 13 and
 
 `miflab nudge w2b+1 ...`: moves the saved delays of a lane; `unnudge` undoes it.
 
+`miflab vref`: shows the write reference (MR14) the bootloader trained into the RAM chips. The
+option `vref2=-2` moves it by two steps (0.4 % of the supply each) on channel 2 while a step runs.
+
 `miflab latency [MHZ ...]`: read latency 32, 36 and 40 at the speeds they are made for. The
 chips allow each one only between two clocks (with DBI: 32 up to 1600 MHz, 36 up to 1866, 40
 up to 2133), so the failures of 28 and 36 at 1552 MHz in rltest say nothing.

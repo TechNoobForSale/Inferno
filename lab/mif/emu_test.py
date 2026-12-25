@@ -38,7 +38,8 @@ def cstr(a):
 
 # ---- hardware model -------------------------------------------------------
 regs, log, seq = {}, [], []
-S = dict(mux='pll', uv=806250, time=0, lockmax=2048, spin=0, locked={}, cl=True, now=None, irq=False, buck7=128, heap=0, heat=3)
+S = dict(mux='pll', uv=806250, time=0, lockmax=2048, spin=0, locked={}, cl=True, now=None, irq=False, buck7=128, heap=0, heat=3,
+         set=[2] * 4, mr14={(c, k, f): 0x10 + c + k for c in range(4) for k in range(2) for f in range(2)})
 PLL = 0x10570150
 def pll_mhz():
     c = regs[PLL]; return 24 * (c >> 16 & 0x3ff) / ((c >> 8 & 63) << (c & 7)) / 2
@@ -58,7 +59,8 @@ def mmio_r(uc, off, size, ud):
         extra = S.get('extra', 0) if off & 0xf000ff == 0x800034 else 0
         return int(S['time'] * S.get('traffic', 0)) + extra & 0xffffffff          # the other blocks' port
     if off & 0xfffff == 0x51000: return 1 << 20
-    if off & 0xfffff == 0x54 and 0x10800000 <= off < 0x10c00000: return S['heat']
+    if off & 0xfffff == 0x54 and 0x10800000 <= off < 0x10c00000:
+        return S['mr14'][off >> 20 & 3, S['mrr'] >> 20 & 1, 0] if S.get('mrr', 0) & 0xfffff == 0x11800 else S['heat']
     return regs.get(off, 0)
 def mmio_w(uc, off, size, v, ud):
     if off == PLL:
@@ -73,6 +75,13 @@ def mmio_w(uc, off, size, v, ud):
             S.setdefault('hist', []).append(S['now'] + ({k: v for k, v in regs.items() if k & 0xff0ff in (0x20020, 0x20030, 0x200b8)},))
         S['mux'] = new
     if off & 0xfffff == 0x10 and 0x10800000 <= off < 0x10c00000 and v & 0xfff00 == 0x800: S['mr2'] = v
+    if off & 0xfffff == 0x10 and 0x10800000 <= off < 0x10c00000:            # mode registers with two sets
+        ch, ma, val = off >> 20 & 3, (v >> 16 & 7) << 3 | v >> 10 & 7, v >> 2 & 0xff
+        S['mrr'] = v if v >> 24 == 9 else 0
+        if v >> 24 == 0 and ma == 13: S['set'][ch] = val >> 6 & 3               # bit 1 = set in use, bit 0 = set written
+        if v >> 24 == 0 and ma == 14:
+            assert S['mux'] == 'bus0' and S['set'][ch] == 2, 'MR14 written to the set in use'
+            S['mr14'][ch, v >> 20 & 1, 0] = val
     if off & 0xff0ff in (0x20020, 0x20030) and v != regs.get(off, 0):       # the PHY may take new delays at once
         assert S['mux'] == 'bus0', 'delays changed while the RAM runs at %g MHz' % pll_mhz()
     regs[off] = v
@@ -353,6 +362,16 @@ assert write('hold') == 0 and write('set 1808 900000') == 0 and offs() == [0] * 
 assert write('shift 16') == -22 and write('shift 5') == 0 and write('set 1808 900000') == 0
 assert all(regs[0x108200b8 + i * 0x100000] & 0xff == 5 for i in range(4)) and offs() == [0] * 8
 assert write('stock') == 0 and all(regs[0x108200b8 + i * 0x100000] & 0xff == 0 for i in range(4)) and write('shift 0') == 0; same()
+# the write reference of one channel: with the step, gone with it, never on the set in use
+vr = lambda: [S['mr14'][c, k, 0] for c in range(4) for k in range(2)]; VR = vr()
+assert ' '.join('%02x/%02x' % tuple(VR[i:i + 2]) for i in (0, 2, 4, 6)) in show()
+assert [write('vref ' + x) for x in ('4 1', '2 9', '2 -9', '2')] == [-22] * 4 and write('vref 2 -3') == 0 and vr() == VR
+WANT = VR[:4] + [x - 3 for x in VR[4:6]] + VR[6:]
+assert write('set 1936 900000') == 0 and vr() == WANT and write('vref 2 -1') == -16 and '%02x/%02x' % tuple(WANT[4:6]) in show()
+assert write('hop 20 9') == 0 and vr() == WANT and write('stock') == 0 and vr() == VR
+assert write('set 1936 900000') == 0 and vr() == WANT and write('release') == 0 and vr() == VR and write('hold') == 0
+assert write('set 1936 900000') == 0 and vr() == VR and write('stock') == 0; same()
+S['mr14'][2, 1, 0] ^= 1; assert write('vref 2 -3') == -19; S['mr14'][2, 1, 0] ^= 1
 # hopping: every switch must run Samsung's lower rows and our top row, with and without the offsets
 assert write('hop 5 10') == -22 and write('hop 0 9') == -22 and write(ON) == 0
 for step in (0, 1872):
@@ -364,7 +383,7 @@ for step in (0, 1872):
     assert {x[1] for x in top} == {900000 if step else 806250} and all(x[1] <= (900000 if step else 837500) for x in low)
     assert all(x[2] == (L if step else [0] * 8) for x in top) and all(x[2] == [0] * 8 for x in low)
     assert len({str(x[3]) for x in top}) == 1 and S['cl'] == (not step)
-assert 'step=1872 running=1' in show() and 'hops=120' in show() and write('stock') == 0 and S['now'][0] == 1552 and offs() == [0] * 8
+assert 'step=1872 running=1' in show() and 'hops=140' in show() and write('stock') == 0 and S['now'][0] == 1552 and offs() == [0] * 8
 # read latency 36 reaches the controller, the training unit, the PHY and the chips; 32 is Samsung's
 rl = lambda: [(regs[0x10800038 + c] & 63, regs[0x10800000 + TRAIN + c] >> 4 & 31, regs[0x108200bc + c] >> 16 & 63, S['mr2']) for c in range(0, 1 << 22, 1 << 20)]
 TRAIN = 0x410

@@ -98,6 +98,8 @@ static int proc_write(const char *s)
 		if (ram && getenv("NORAM")) return -ENODEV;
 		if (!ram) ram = 1100000;
 		return 0;
+	} else if (!strncmp(s, "vref ", 5)) {
+		printf("[%s]\n", s);
 	} else if (!strncmp(s, "lanes ", 6)) {
 		printf("[%s]\n", s);
 	} else if (sscanf(s, "cap %u", &capped) == 1) {
@@ -118,7 +120,7 @@ static int64_t plant(unsigned round, uint64_t *bytes)
 }
 static int proc_read(char *b, int n)
 {
-	return snprintf(b, n, "step=%u running=%d held=1 devfreq_khz=1552000\npll_con=0 pll_khz=%u\nvdd_mif_uv=%u\nvdd_mem_uv=1100000 vdd_mem_stock_uv=1100000 rl=32\ngpu_rule=on\ndll=%s\ncounted_khz=%u 0 0 0 0 0 0 0\n",
+	return snprintf(b, n, "step=%u running=%d held=1 devfreq_khz=1552000\npll_con=0 pll_khz=%u\nvdd_mif_uv=%u\nvdd_mem_uv=1100000 vdd_mem_stock_uv=1100000 rl=32\nmr14=0f/10 11/4d 0f/0f 0f/0f\ngpu_rule=on\ndll=%s\ncounted_khz=%u 0 0 0 0 0 0 0\n",
 			mhz == 1552 ? 0 : mhz, mhz != 1552, mhz * 1000, uv,
 			mhz > 1552 ? "10100070/2e805b07 10100070/2e005b07 10100070/2f005d07 10100070/30005d07 " :
 			"10100070/2e805f07 10100070/2e005d07 10100070/2f005f07 10100070/30006007 ", mhz * 500);

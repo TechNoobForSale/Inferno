@@ -16,6 +16,7 @@
  *   miflab lines [MHZ]          room of each data line around the tuned delays, screen off
  *   miflab latency [MHZ ...]    read latency 32, 36 and 40 above 1600 MHz, screen off
  *   miflab nudge w2b+1 ...     move saved delays: write or read, channel, lane, steps; unnudge
+ *   miflab vref                 the RAM chips' write reference; option vref2=-2 moves channel 2
  *   miflab hop MHZ [mV] [MIN]   speed switching: from the step to Samsung's lower speeds
  *                               and back all the time, with the error test running
  *   miflab rltest [N]           why read latency 36 fails at 1552 MHz, from variant N on
@@ -870,6 +871,40 @@ static int set_levers(int rl, unsigned ram)
 	return proc_write(c);
 }
 
+static int opt_vref[4];
+
+/* the RAM chips' write reference, "mr14=CS0/CS1 ..." per channel */
+static int show_vref(void)
+{
+	char t[LIVE];
+	unsigned v[8];
+	char *p = proc_read(t, sizeof t) > 0 ? strstr(t, "mr14=") : NULL;
+	if (!p || sscanf(p, "mr14=%x/%x %x/%x %x/%x %x/%x", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6], &v[7]) != 8)
+		return -EPROTO;
+	say("Write reference of the RAM chips, in %% of their supply:");
+	for (int i = 0; i < 8; i++)
+		say("%s%.1f (%02x)", i & 1 ? " / " : i ? "   " : " ", (v[i] & 0x40 ? 22 : 10) + (v[i] & 0x3f) * 0.4, v[i]);
+	say("\n");
+	return 0;
+}
+
+static int set_vref(void)
+{
+	char c[32];
+	for (int i = 0; i < 4; i++) {
+		if (!opt_vref[i])
+			continue;
+		snprintf(c, sizeof c, "vref %d %d", i, opt_vref[i]);
+		int r = proc_write(c);
+		if (r) {
+			say("Moving the write reference of channel %d was refused: %s\n", i, strerror(-r));
+			return r;
+		}
+		say("Write reference of channel %d moved by %+.1f %% during the steps.\n", i, opt_vref[i] * 0.4);
+	}
+	return 0;
+}
+
 static int bring_module(void)
 {
 	int r = load_module();
@@ -906,6 +941,9 @@ static int take_over(void)
 	r = proc_write("heat 0");
 	if (r)
 		say("The kernel still slows the RAM from heat level 4 (%s).\n", strerror(-r));
+	r = set_vref();
+	if (r)
+		return r;
 	if (opt_rl != 32 || opt_ram) {
 		r = set_levers(opt_rl, opt_ram);
 		if (r) {
@@ -1980,6 +2018,8 @@ int main(int argc, char **argv)
 			uv = mv_arg(eq + 1);
 		if (!strcmp(argv[i], "rl36"))
 			opt_rl = 36;
+		else if (sscanf(argv[i], "vref%1d=%d", &(int){ 0 }, &(int){ 0 }) == 2 && argv[i][4] < '4')
+			opt_vref[argv[i][4] - '0'] = atoi(eq + 1);
 		else if (!strncmp(argv[i], "ram=", 4))
 			opt_ram = uv;
 		else if (!strncmp(argv[i], "mv=", 3))
@@ -2001,7 +2041,7 @@ int main(int argc, char **argv)
 	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
 	int is_hop = !strcmp(cmd, "hop") && argc >= 3;
 	int is_rl = !strcmp(cmd, "rltest"), is_quiet = !strcmp(cmd, "quiet"), is_lines = !strcmp(cmd, "lines");
-	int is_latency = !strcmp(cmd, "latency"), is_nudge = !strcmp(cmd, "nudge");
+	int is_latency = !strcmp(cmd, "latency"), is_nudge = !strcmp(cmd, "nudge"), is_vref = !strcmp(cmd, "vref");
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
@@ -2015,8 +2055,8 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && strcmp(cmd, "unnudge")) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | stock\n   options: rl36 ram=mV mv=mV\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && !is_vref && strcmp(cmd, "unnudge")) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | stock\n   options: ram=mV vref2=-2 (channel 2 down two steps)\n");
 		return 2;
 	}
 	if (!strcmp(cmd, "unnudge")) {
@@ -2040,6 +2080,13 @@ int main(int argc, char **argv)
 	signal(SIGABRT, on_signal);
 	put("/sys/power/wake_lock", "miflab");
 	find_cpus();
+	if (is_vref) {
+		r = bring_module();
+		if (!r)
+			r = show_vref();
+		leave();
+		return r ? 1 : 0;
+	}
 	if (is_nudge)
 		return nudge(argc - 2, argv + 2) ? 1 : 0;
 	if ((is_lines || is_sweep || is_tune || is_table || is_levers || is_rl) && !getenv("MIFLAB_STOP_TESTS")) {

@@ -25,6 +25,8 @@
  *         "shift N"       the same offset for all lanes, through the kernel's table
  *         "rl 32|36"      read latency for the next step or shot, 32 is Samsung's
  *         "ramv UV"       the RAM chips' own supply, at most 1168750, 0 = back
+ *         "vref CH N"     the write reference of a channel's RAM chips for the next
+ *                         steps, N times 0.4 % of their supply up or down
  *         "quiet MS"      does anything but the CPUs use the RAM? (/proc/inferno_quiet)
  *         "hop N LEVEL"   N times down to a random level up to LEVEL and back
  *         "shot ..."      one short test with everything else stopped, mif_shot.h
@@ -185,12 +187,87 @@ static void put_lanes(bool on)
 	lanes_on = on;
 }
 
+/*
+ * MR14 of the RAM chips: the level that tells 0 from 1 when they are written to,
+ * 0.4 % of their supply per step, trained by the bootloader. The chips keep two
+ * sets of it. The level belongs to set 0, which every speed ends up on, so it can
+ * change while the switch passes through set 1. The driver never writes it.
+ */
+#define MR_READ_14	0x09011800
+#define MR_WRITE_14	0x00011800
+#define MR13_SET0	(0x90 << 2 | 0x00211400)	/* run on set 1, write to set 0 */
+#define MAX_VREF	8
+static int vref[4];		/* steps per channel, for a step */
+static u8 vref_stock[4][2];	/* by chip */
+static bool vref_known, vref_on;
+
+static u32 read_vref(int ch, int chip)
+{
+	void __iomem *d = ((void __iomem **)(data + D_DREX))[ch];
+
+	writel(MR_READ_14 | chip << 20, d + 0x10);
+	return readl(d + 0x54) & 0xff;
+}
+
+static void put_vref(bool on)
+{
+	int ch, chip;
+
+	if (!vref_known || (!on && !vref_on))
+		return;
+	for (ch = 0; ch < 4; ch++) {
+		void __iomem *d = ((void __iomem **)(data + D_DREX))[ch];
+
+		if (!vref[ch])
+			continue;
+		writel(MR13_SET0, d + 0x10);
+		for (chip = 0; chip < 2; chip++)
+			writel(MR_WRITE_14 | chip << 20 |
+			       (vref_stock[ch][chip] + (on ? vref[ch] : 0)) << 2, d + 0x10);
+	}
+	vref_on = on;
+}
+
+/* At stock only, so that what we read is what the bootloader left. */
+static int do_vref(int ch, int steps)
+{
+	struct mutex *lock = (struct mutex *)(data + D_LOCK);
+	int i, chip, ret = 0;
+
+	if (ch < 0 || ch > 3 || steps < -MAX_VREF || steps > MAX_VREF)
+		return -EINVAL;
+	mutex_lock(lock);
+	if (vref_on) {
+		ret = -EBUSY;
+	} else if (!vref_known) {
+		for (i = 0; i < 8; i++)
+			vref_stock[i / 2][i % 2] = read_vref(i / 2, i % 2);
+		vref_known = true;
+	}
+	for (chip = 0; !ret && chip < 2; chip++) {
+		int v = (vref_stock[ch][chip] & 0x3f) + steps;
+
+		/* set twice the same way, or this isn't what we think it is */
+		if (read_vref(ch, chip) != vref_stock[ch][chip] || !vref_stock[ch][chip] ||
+		    vref_stock[ch][chip] > 0x72 || v < 0 || v > 50)
+			ret = -ENODEV;
+	}
+	if (!ret)
+		vref[ch] = steps;
+	mutex_unlock(lock);
+	return ret;
+}
+
 /* The PLL has its new rate, the RAM still runs at 800 MHz or less from the bus PLL. */
 static int pll_event(struct notifier_block *nb, unsigned long ev, void *v)
 {
-	if (ev == POST_RATE_CHANGE)
-		put_lanes(step.mhz * 1000 > STOCK_KHZ &&
-			  (readl(pll_con) & PLL_PMS_MASK) == PMS(3, step.mhz / 4, 0));
+	if (ev == POST_RATE_CHANGE) {
+		bool fast = step.mhz * 1000 > STOCK_KHZ &&
+			    (readl(pll_con) & PLL_PMS_MASK) == PMS(3, step.mhz / 4, 0);
+
+		put_lanes(fast);
+		put_vref(fast);
+	}
 	return NOTIFY_OK;
 }
 
@@ -600,6 +677,7 @@ static void do_release(void)
 {
 	do_stock();
 	memset(lanes, 0, sizeof(lanes));
+	memset(vref, 0, sizeof(vref));
 	table_shift = 0;
 	read_latency = 32;
 	do_ram_uv(0);
@@ -691,6 +769,11 @@ static int mif_show(struct seq_file *m, void *unused)
 
 		seq_printf(m, "%04x/%04x ", readl(p + PHY_OFFSETW), readl(p + PHY_OFFSETR));
 	}
+	mutex_lock((struct mutex *)(data + D_LOCK));
+	seq_puts(m, "\nmr14=");
+	for (i = 0; i < 8; i++)
+		seq_printf(m, "%02x%c", read_vref(i / 2, i % 2), i & 1 ? ' ' : '/');
+	mutex_unlock((struct mutex *)(data + D_LOCK));
 	seq_puts(m, "\ndll=");	/* PHY delay line: control, lock value in 16:8 */
 	for (i = 0; i < 4; i++) {
 		void __iomem *p = ((void __iomem **)(data + D_PHY))[i];
@@ -709,7 +792,7 @@ static ssize_t mif_write(struct file *f, const char __user *ub, size_t n,
 {
 	char buf[640];
 	unsigned int mhz, uv;
-	int ret = 0;
+	int ret = 0, i;
 
 	if (n >= sizeof(buf))
 		return -EINVAL;
@@ -734,7 +817,9 @@ static ssize_t mif_write(struct file *f, const char __user *ub, size_t n,
 			ret = -EINVAL;
 		else
 			read_latency = mhz;
-	} else if (sscanf(buf, "ramv %u", &mhz) == 1)
+	} else if (sscanf(buf, "vref %u %d", &mhz, &i) == 2)
+		ret = do_vref(mhz, i);
+	else if (sscanf(buf, "ramv %u", &mhz) == 1)
 		ret = do_ram_uv(mhz);
 	else if (sscanf(buf, "hop %u %u", &mhz, &uv) == 2)
 		ret = do_hop(mhz, uv);
