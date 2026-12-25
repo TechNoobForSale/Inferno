@@ -6,7 +6,8 @@
  *
  * Bad signal timing corrupts whatever uses the RAM, so nothing else may. All
  * CPUs stop with interrupts off (stop_machine), the test runs only when no
- * storage request is under way, and the test memory is mapped uncached, so the
+ * storage request is under way and nobody else (sound, modem, ...) has used the
+ * RAM for 2 ms, and the test memory is mapped uncached, so the
  * caches keep holding the code, the stacks and everybody's unsaved lines. The
  * speed is reached and left inside that stop: Android never runs on it.
  *
@@ -64,7 +65,7 @@ static struct {
 	int go, over, back;
 	/* results */
 	int err ____cacheline_aligned;
-	u32 warm_bad, us, dll, disp;
+	u32 warm_bad, us, dll, disp, foreign, during, quiet_at;	/* transfers of others */
 	struct shot_tally t[SHOT_CPUS] ____cacheline_aligned;
 } sh;
 
@@ -227,6 +228,39 @@ static void shot_leave(void)
 	shot_mux(1);
 }
 
+/* data beats, read and write, of all channels: port 0 = other blocks, 1 = CPUs */
+static u32 quiet_beats(int port)
+{
+	u32 n = 0;
+	int i;
+
+	for (i = port; i < 8; i += 2)
+		n += readl(ppmu[i] + 0x34) + readl(ppmu[i] + 0x38);
+	return n;
+}
+
+/* the counters stand still while the driver reads them, start them again */
+static void quiet_start(void)
+{
+	int i;
+
+	for (i = 0; i < 8; i++)
+		writel((readl(ppmu[i] + 4) & ~6) | 1, ppmu[i] + 4);	/* no reset */
+}
+
+/* All CPUs spin: is anybody else on the RAM? The lock sound reads every 50 us. */
+static bool quiet_now(void)
+{
+	u32 n;
+
+	quiet_start();
+	n = quiet_beats(0);
+	udelay(2000);
+	sh.quiet_at = quiet_beats(0);
+	sh.foreign = sh.quiet_at - n;
+	return !sh.foreign;
+}
+
 static int shot_enter(void)
 {
 	int i;
@@ -237,6 +271,8 @@ static int shot_enter(void)
 	for (i = 0; i < SHOT_DISKS; i++)
 		if (shot_disk[i] && part_in_flight(&shot_disk[i]->bd_disk->part0))
 			return -EBUSY;
+	if (!quiet_now())
+		return -EBUSY;
 	for (i = 0; i < 4; i++) {
 		if (!(readl(((void __iomem **)(data + D_CMU_MIF))[i] + 0x1000) & BIT(20)))
 			return -ENXIO;
@@ -309,7 +345,7 @@ static int shot_cpu(void *unused)
 	if (ACCESS_ONCE(sh.go) == 1) {
 		for (n = 4; !ACCESS_ONCE(sh.over); n++) {
 			shot_pass(slot, n, &t);
-			if (cpu == boss && t.passes >= sh.passes)
+			if (cpu == boss && (t.passes >= sh.passes || quiet_beats(0) != sh.quiet_at))
 				ACCESS_ONCE(sh.over) = 1;
 		}
 	}
@@ -320,6 +356,9 @@ static int shot_cpu(void *unused)
 		if (!sh.err) {
 			sh.dll = readl(((void __iomem **)(data + D_PHY))[0] + 0xb4);
 			shot_leave();
+			sh.during = quiet_beats(0) - sh.quiet_at;
+			if (sh.during)
+				sh.err = -EREMOTEIO;	/* somebody met the test speed */
 		}
 		smp_wmb();
 		ACCESS_ONCE(sh.back) = 1;
@@ -334,17 +373,6 @@ static int shot_cpu(void *unused)
 	if (w.dq)
 		sh.warm_bad = 1;
 	return 0;
-}
-
-/* data beats, read and write, of all channels: port 0 = other blocks, 1 = CPUs */
-static u32 quiet_beats(int port)
-{
-	u32 n = 0;
-	int i;
-
-	for (i = port; i < 8; i += 2)
-		n += readl(ppmu[i] + 0x34) + readl(ppmu[i] + 0x38);
-	return n;
 }
 
 static int quiet_cpu(void *unused)
@@ -366,9 +394,7 @@ static int quiet_cpu(void *unused)
 	for (i = 0; i < SHOT_DISKS; i++)
 		if (shot_disk[i])
 			qt.disk += part_in_flight(&shot_disk[i]->bd_disk->part0);
-	/* the counters stand still while the driver reads them, start them again */
-	for (i = 0; i < 8; i++)
-		writel((readl(ppmu[i] + 4) & ~6) | 1, ppmu[i] + 4);	/* no reset */
+	quiet_start();
 	udelay(QUIET_SLICE);		/* our own last cache misses */
 	qt.cycles = readl(ppmu[1] + 0x48);
 	first_dev = dev = quiet_beats(0);
@@ -497,6 +523,7 @@ static int shot_run(u32 uv)
 		sh.go = sh.over = sh.back = 0;
 		sh.err = 0;
 		sh.warm_bad = 0;
+		sh.during = 0;
 		memset(sh.t, 0, sizeof(sh.t));
 		t0 = ktime_get();
 		ret = stop_machine(shot_cpu, NULL, cpu_online_mask);
@@ -632,6 +659,7 @@ static int shot_show(struct seq_file *m, void *unused)
 		   a.in_ram, a.reading, a.passes, sh.us, sh.dll, sh.disp);
 	seq_printf(m, "late=%u,%u early=%u,%u other=%u,%u of %u words\n", a.late[0], a.late[1],
 		   a.early[0], a.early[1], a.other[0], a.other[1], a.seen);
+	seq_printf(m, "others=%u before, %u during\n", sh.foreign, sh.during);
 	if (first >= 0)
 		seq_printf(m, "first pa=%lx want=%016lx got=%016lx\n",
 			   (unsigned long)sh.t[first].pa, (unsigned long)sh.t[first].want,

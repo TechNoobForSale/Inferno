@@ -54,7 +54,9 @@ def mmio_r(uc, off, size, ud):
         return int(S['time'] * pll_mhz() / 2) & 0xffffffff          # counter at half MIF
     if off in (0x10570414, 0x10571008): return 0
     if off & 0xffff in (0x34, 0x38) and off & 0xf0000 == 0x30000 and 0x10800000 <= off < 0x10c00000:
-        return int(S['time'] * S.get('traffic', 0)) & 0xffffffff          # the other blocks' port
+        if off & 0xf00000 == 0x800000 and off & 0xffff == 0x34 and S['mux'] == 'pll' and S.get('now') and S['now'][0] == 1808: S['extra'] = S.get('late_traffic', 0)
+        extra = S.get('extra', 0) if off & 0xf000ff == 0x800034 else 0
+        return int(S['time'] * S.get('traffic', 0)) + extra & 0xffffffff          # the other blocks' port
     if off & 0xfffff == 0x51000: return 1 << 20
     if off & 0xfffff == 0x54 and 0x10800000 <= off < 0x10c00000: return S['heat']
     return regs.get(off, 0)
@@ -208,7 +210,10 @@ def call(n):
         for i in range(0, 0x400, 8): w64(HEAP + 0xe100 + i, HEAP + 0xf000)
         return HEAP + 0xe100
     if n == 'blkdev_put': S['disk_put'] = True; return 0
-    if n == 'msleep': u.mem_write(HEAP + 0xf000, bytes(0x1000)); return 0       # the storage request finishes
+    if n == 'msleep':                                        # the storage request finishes, then the lock sound
+        u.mem_write(HEAP + 0xf000, bytes(0x1000)); S['naps'] = S.get('naps', 0) + 1
+        if S['naps'] == 3: S['traffic'] = 0
+        return 0
     if n in ('clk_prepare', 'clk_enable', 'clk_disable', 'clk_unprepare') and ga(0) == CLK + 0x100:
         S['bus0'] = S.get('bus0', 0) + (1 if n in ('clk_prepare', 'clk_enable') else -1); return 0
     if n == 'exynos7_devfreq_ccore_set_freq.isra.4': S['ccore'] = ga(1); return 0
@@ -454,6 +459,11 @@ assert shot('shot 1808 900000 1') == -6 and not S['hist']
 for i in range(4): regs[0x10890014 + i * 0x100000] = 0
 assert write('set 1600 850000') == 0 and write('stock') == 0
 regs[0x105c4084] = 0xf; assert shot('shot 1808 900000 1') == -112 and not S['hist'] and 'disp=f' in shown(); regs[0x105c4084] = 0
+# somebody else on the RAM: before the test it never starts, during the test it ends at once
+S['traffic'] = 3; S['naps'] = 0; assert shot('shot 1808 900000 1') == 0 and S['naps'] == 3 and len(S['hist']) == 2; S['traffic'] = 3
+regs[0x105c4084] = 0xf; assert shot('shot 1808 900000 1') == -112 and not S['hist']; regs[0x105c4084] = 0; S['traffic'] = 0
+S['late_traffic'] = 7; assert shot('shot 1808 900000 200') == -121 and len(S['hist']) == 2; t = shown(); print(t); S['late_traffic'] = S['extra'] = 0
+assert 'others=0 before, 7 during' in t and 'passes=1 ' in t and shot('shot 1808 900000 1') == 0 and 'others=0 before, 0 during' in shown()
 print('stopped-phone tests passed')
 
 # who uses the RAM: idle, then somebody on the other blocks' port

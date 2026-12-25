@@ -17,6 +17,16 @@ static int64_t plant(unsigned, uint64_t *);
 #include "miflab.c"
 /* eight lanes with known windows; offsets are sign and magnitude */
 static char shot_line[400];
+/* most lines fail 2 steps after the lane's weakest; ch2 line 15 loses 3 steps before all others upwards */
+static unsigned late_lines(int off[3][8], int f)
+{
+	unsigned m = 0;
+	int mid = (f - 1552) * 54 / 2560;
+	for (int i = 0; i < 8; i++)
+		if (abs(off[0][i] - mid) > 12)
+			m |= 0xffu << 8 * (i & 1);
+	return m | (off[0][5] - mid > 5 && f == 1920 ? 0x8000 : 0);
+}
 static int fake_shot(const char *s)
 {
 	static int lit = 6;	/* the user turns the screen off after a while */
@@ -54,7 +64,7 @@ static int fake_shot(const char *s)
 	int over = f - 1920 - (rl == 36 ? 60 : 0) - (ram == 1150000 ? 20 : 0);
 	if (over > 0 && getenv("LIMIT") && rand() % 100 < over) bad[1] += over;
 	snprintf(shot_line, sizeof shot_line, "err=0 warm=0 lane0=%d lane1=%d dq=%04x beat=0008 in_ram=%d reading=0 passes=%d us=%d dll=2e805f07 disp=0\nlate=%d,0 early=0,0 other=0,0 of 40000 words\n",
-		 bad[0], bad[1], (bad[0] ? 4 : 0) | (bad[1] ? 0x2000 : 0), bad[0] + bad[1], p * 6, 700 * (p + 4), bad[0]);
+		 bad[0], bad[1], (bad[0] ? 4 : 0) | (bad[1] ? 0x2000 : 0) | late_lines(off, f), bad[0] + bad[1], p * 6, 700 * (p + 4), bad[0]);
 	return 0;
 }
 static int proc_read_file(const char *path, char *b, int n)

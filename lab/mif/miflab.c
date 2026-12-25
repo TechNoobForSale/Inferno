@@ -13,6 +13,7 @@
  *   miflab table                does the kernel's own speed table offer that shift?
  *   miflab untune               forget it
  *   miflab quiet [SECONDS]     who else uses the RAM while the CPUs stand still, stock speed
+ *   miflab lines [MHZ]          room of each data line around the tuned delays, screen off
  *   miflab hop MHZ [mV] [MIN]   speed switching: from the step to Samsung's lower speeds
  *                               and back all the time, with the error test running
  *   miflab rltest [N]           why read latency 36 fails at 1552 MHz, from variant N on
@@ -1119,7 +1120,12 @@ static int run_shot(int mhz, const char *regs, struct shot *s)
 	/* eight busy cores heat the phone, and then the kernel slows the RAM */
 	if (hottest() >= HOT)
 		cool_down(COOL, 180);
-	for (int i = 0; (r = proc_write(c)) == -EAGAIN && i < 60; i++) {
+	for (int i = 0, busy = 0; ((r = proc_write(c)) == -EAGAIN || r == -EBUSY) && i < 60; i++) {
+		if (r == -EBUSY) {
+			if (busy++ > 8)
+				return r;
+			continue;	/* the module has already tried for a second or more */
+		}
 		if (!i)
 			say(" [the kernel lowered the RAM to %ld MHz at heat level %d, %d C, waiting]",
 			    get_num(DEVFREQ "cur_freq") / 1000, ram_level(), hottest());
@@ -1422,6 +1428,86 @@ static int tune(int from, int to, int step)
 	return 0;
 }
 
+/*
+ * The room of each data line on its own, seen from the tuned delay of its lane.
+ * All eight lines of a lane move together, so a line that sits off the middle of
+ * its neighbours loses first. Goes a few steps past the first loser, not further:
+ * delays far outside hang the memory controller.
+ */
+#define PAST 6
+static int lines(int mhz)
+{
+	static const char *const way[] = { "write", "read " };
+	struct tune t;
+	struct shot s;
+	int r, worst = 99, wk = 0, wc = 0, wl = 0;
+
+	load_tune();
+	if (!tune_at(mhz, &t) || !t.mhz) {
+		say("There are no tuned delays for %d MHz.\n", mhz);
+		return -ENOENT;
+	}
+	r = tune_clean(&t, 0, NULL, 10);
+	if (r < 0)
+		return r;
+	say("%d MHz at %.1f mV with the saved delays: %s\n", mhz, shot_uv / 1000.0, r ? "wrong data" : "clean");
+	if (r)
+		return 0;
+	say("Steps of room per line, down/up. Lines 0 to 7 are lane a, 8 to 15 lane b.\n");
+	for (int k = 0; k < 2; k++)
+		for (int ch = 0; ch < 4; ch++) {
+			int edge[16][2];
+			for (int d = 0; d < 2; d++) {
+				int first[2] = { 0, 0 }, alive[2] = { 1, 1 };
+				unsigned gone = 0;
+				for (int i = 0; i < 16; i++)
+					edge[i][d] = -1;		/* not reached */
+				for (int off = 1; alive[0] || alive[1]; off++) {
+					int v[2];
+					unsigned dq = 0xffff;
+					for (int l = 0; l < 2; l++) {
+						v[l] = d ? off : -off;
+						if (abs(t.off[k][ch][l] + v[l]) > 30 || (first[l] && off > first[l] + PAST) ||
+						    (gone >> 8 * l & 0xff) == 0xff)
+							alive[l] = 0;
+						if (!alive[l])
+							v[l] = 0;
+					}
+					if (!alive[0] && !alive[1])
+						break;
+					for (int again = 0; again < 2 && dq; again++) {	/* wrong twice counts */
+						r = tune_shot(&t, k, ch, v[0], v[1], NULL, &s);
+						if (r)
+							return r;
+						dq &= s.dq;
+					}
+					for (int i = 0; i < 16; i++)
+						if (dq >> i & 1 && !(gone >> i & 1)) {
+							gone |= 1u << i;
+							edge[i][d] = off - 1;
+							if (!first[i / 8])
+								first[i / 8] = off;
+						}
+				}
+			}
+			say("  %s ch%d ", way[k], ch);
+			for (int i = 0; i < 16; i++) {
+				char a[2][12];
+				for (int d = 0; d < 2; d++) {
+					snprintf(a[d], sizeof a[d], edge[i][d] < 0 ? "more" : "%d", edge[i][d]);
+					if (edge[i][d] >= 0 && edge[i][d] < worst) {
+						worst = edge[i][d];
+						wk = k, wc = ch, wl = i;
+					}
+				}
+				say("%s%s/%s", i == 8 ? " | " : " ", a[0], a[1]);
+			}
+			say("\n");
+		}
+	say("Least room: %s, channel %d, line %d: %d steps.\n", way[wk], wc, wl, worst);
+	return 0;
+}
+
 /* The kernel's speed table has one offset per speed. Does it do the same job? */
 static int kernel_table(void)
 {
@@ -1629,6 +1715,28 @@ static int rltest(int from)
 }
 
 /* The module itself looks at the display's power switch and refuses while it is on. */
+/* The lock sound plays for some seconds after the screen is off. */
+static int wait_silent(void)
+{
+	char t[LIVE];
+	unsigned dev;
+	int row = 0, r;
+
+	say("The screen is off. Waiting until nothing but the CPUs uses the RAM.\n");
+	for (double t0 = now(); now() - t0 < 60;) {
+		r = proc_write("quiet 20");
+		if (r)
+			return r;
+		if (proc_read_file("/proc/inferno_quiet", t, sizeof t) <= 0 || sscanf(t, "slices=%*u dev_beats=%u", &dev) != 1)
+			return -EIO;
+		row = dev ? 0 : row + 1;
+		if (row >= 30 && now() - t0 > 8)
+			return 0;
+		usleep(150000);
+	}
+	return -EBUSY;
+}
+
 static int wait_dark(void)
 {
 	struct shot s;
@@ -1640,6 +1748,8 @@ static int wait_dark(void)
 	while (now() - t0 < 45) {
 		sleep(1);
 		r = run_shot(1552, "", &s);
+		if (!r || r == -EBUSY)
+			return wait_silent();
 		if (r != -EHOSTDOWN)
 			return r;
 		if (!asked && now() - t0 > 4) {
@@ -1749,7 +1859,7 @@ int main(int argc, char **argv)
 	int is_proof = !strcmp(cmd, "proof") && argc >= 3, is_sweep = !strcmp(cmd, "sweep") && argc >= 3;
 	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
 	int is_hop = !strcmp(cmd, "hop") && argc >= 3;
-	int is_rl = !strcmp(cmd, "rltest"), is_quiet = !strcmp(cmd, "quiet");
+	int is_rl = !strcmp(cmd, "rltest"), is_quiet = !strcmp(cmd, "quiet"), is_lines = !strcmp(cmd, "lines");
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
@@ -1763,8 +1873,8 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | untune | stock\n   options: rl36 ram=mV mv=mV\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | untune | stock\n   options: rl36 ram=mV mv=mV\n");
 		return 2;
 	}
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
@@ -1797,17 +1907,19 @@ int main(int argc, char **argv)
 		(void)!system("input keyevent 224 >/dev/null 2>&1");
 		return r ? 1 : 0;
 	}
-	if (is_sweep || is_tune || is_table || is_levers || is_rl) {
+	if (is_sweep || is_tune || is_table || is_levers || is_rl || is_lines) {
 		say("Turn the screen off with the power button and leave the phone alone for some minutes.\n");
 		r = take_over();
 		if (!r && !(r = wait_dark()))
-			r = is_rl ? rltest(argc > 2 ? atoi(argv[2]) : 0) : is_levers ? levers(atoi(argv[2]), atoi(argv[3])) :
+			r = is_lines ? lines(argc > 2 ? atoi(argv[2]) : 1920) : is_rl ? rltest(argc > 2 ? atoi(argv[2]) : 0) : is_levers ? levers(atoi(argv[2]), atoi(argv[3])) :
 			    is_table ? kernel_table() : is_tune ? tune(atoi(argv[2]) > 1552 ? atoi(argv[2]) : 1568, atoi(argv[3]),
 					   argc > 4 && atoi(argv[4]) >= 4 ? atoi(argv[4]) : 32) :
 				      sweep(argc - 2, argv + 2);
 		if (r)
 			say("  Stopped: %s (%d)\n", r == -EILSEQ ? "wrong data at stock speed" :
-			    r == -EHOSTDOWN ? "the screen is on" : strerror(-r), r);
+			    r == -EHOSTDOWN ? "the screen is on" :
+			    r == -EBUSY ? "something else keeps using the RAM" :
+			    r == -EREMOTEIO ? "something else used the RAM during a test. Turn the phone fully off for a minute" : strerror(-r), r);
 		leave();
 		(void)!system("input keyevent 224 >/dev/null 2>&1");
 		say("Back at stock.\n");

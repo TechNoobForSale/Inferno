@@ -34,9 +34,15 @@ RAM supply: the phone's device tree leaves out BUCK7 of the S2MPS15. In
 touches it if it reads 1050 to 1168.75 mV, goes up in 6.25 mV steps to at most
 1168.75 (LPDDR4 allows 1170) and puts it back on release, suspend and reboot.
 
-The stopped-phone tests (sweep, tune, table, levers, rltest) are blocked in miflab:
-they keep CPUs, storage and display off the RAM, but not audio, modem and Wi-Fi. One
-rltest run ended in loud noise from the speaker and a power-off.
+The first stopped-phone tests kept CPUs, storage and display off the RAM, but not sound.
+`miflab quiet` showed the lock sound reading the RAM without a pause for about five
+seconds after the screen goes off, and one test in that time ended in a loud crackle and a
+power-off. Every test now needs 2 ms without a transfer by anybody else before it changes
+the speed, counts on during the test, and gives up at once if somebody turns up. sweep,
+tune, table, levers and rltest stay blocked until this has proven itself with lines.
+
+`miflab lines [MHZ]`: the room of each of the 16 data lines of every channel around the
+tuned delays, to find a line that sits off the middle of its lane.
 
 `miflab quiet [SECONDS]`: stock speed, changes nothing. Stops all CPUs for 20 ms at a time
 and counts what the memory controller still transfers, with the state of the audio,
