@@ -12,7 +12,15 @@
  *                               proof use the result from then on
  *   miflab table                does the kernel's own speed table offer that shift?
  *   miflab untune               forget it
+ *   miflab levers FROM TO       what moves the limit: read latency, the RAM's own
+ *                               voltage or the controller's? Android is stopped
+ *                               during every test, so wrong data harms nothing
  *   miflab stock                back to stock now
+ *
+ * Options for try, climb, proof, sweep, tune:
+ *   rl36       read latency 36 clocks instead of Samsung's 32
+ *   ram=mV     the RAM chips' own supply, 1100 is normal, at most 1168.75
+ *   mv=mV      controller voltage for sweep and tune, 900 without it
  *
  * The GPU makes the RAM traffic and checks the data, because it moves far more
  * per watt than the CPU. One slow CPU core checks along. Without a working GPU
@@ -716,6 +724,14 @@ static int tune_at(int mhz, struct tune *t)
 		int x = a->off[k / 8][k / 2 % 4][k % 2], y = b->off[k / 8][k / 2 % 4][k % 2];
 		t->off[k / 8][k / 2 % 4][k % 2] = (int)lround(x + (y - x) * p);
 	}
+	/* further up: the measured drift of the write side */
+	if (mhz > tuned[ntuned - 1].mhz)
+		for (int c = 0; c < 8; c++) {
+			int *o = &t->off[0][c / 2][c % 2];
+			*o += (int)lround((mhz - tuned[ntuned - 1].mhz) * 5.4 / 256);
+			if (*o > 30)
+				*o = 30;
+		}
 	t->mhz = mhz;
 	return 1;
 }
@@ -735,6 +751,20 @@ static int use_tune(int mhz)
 }
 
 /* ---- commands --------------------------------------------------------- */
+static int opt_rl = 32;
+static unsigned opt_ram;	/* uV, 0 = as it is */
+
+static int set_levers(int rl, unsigned ram)
+{
+	char c[32];
+	snprintf(c, sizeof c, "rl %d", rl);
+	int r = proc_write(c);
+	if (r)
+		return r;
+	snprintf(c, sizeof c, "ramv %u", ram);
+	return proc_write(c);
+}
+
 static int take_over(void)
 {
 	int r = load_module();
@@ -761,6 +791,17 @@ static int take_over(void)
 	r = proc_write("heat 0");
 	if (r)
 		say("The kernel still slows the RAM from heat level 4 (%s).\n", strerror(-r));
+	if (opt_rl != 32 || opt_ram) {
+		r = set_levers(opt_rl, opt_ram);
+		if (r) {
+			say("Read latency %d with %.2f mV for the RAM was refused: %s\n", opt_rl, opt_ram / 1000.0, strerror(-r));
+			return r;
+		}
+		say("Read latency %d", opt_rl);
+		if (opt_ram)
+			say(", RAM supply %.2f mV", opt_ram / 1000.0);
+		say("\n");
+	}
 	return 0;
 }
 
@@ -982,7 +1023,7 @@ static int proof(int mhz, unsigned uv)
  * lane at a time until its data goes wrong: a lane that still sits in the middle
  * of its room has as much to the left as to the right.
  */
-#define SWEEP_UV 900000
+static int shot_uv = 900000;
 
 struct shot {
 	int err;
@@ -1006,7 +1047,7 @@ static int run_shot(int mhz, const char *regs, struct shot *s)
 {
 	char c[600], t[LIVE] = "";
 	int r;
-	snprintf(c, sizeof c, "shot %d %d %d%s", mhz, SWEEP_UV, sweep_passes, regs);
+	snprintf(c, sizeof c, "shot %d %d %d%s", mhz, shot_uv, sweep_passes, regs);
 	memset(s, 0, sizeof *s);
 	/* eight busy cores heat the phone, and then the kernel slows the RAM */
 	if (hottest() >= HOT)
@@ -1119,7 +1160,7 @@ static int sweep(int n, char **mhz)
 		int f = atoi(mhz[i]), wrong = 0;
 		unsigned lanes[2] = { 0 }, dq = 0, beat = 0, ram = 0, mb = 0;
 		usleep(300000);
-		say("%d MHz at %.1f mV\n", f, SWEEP_UV / 1000.0);
+		say("%d MHz at %.1f mV\n", f, shot_uv / 1000.0);
 		sync();
 		for (int j = 0; j < 20; j++) {
 			r = run_shot(f, "", &s);
@@ -1348,6 +1389,115 @@ static int kernel_table(void)
 	return 0;
 }
 
+/*
+ * Which lever moves the limit? Every speed gets the same short tests with one
+ * thing changed at a time, all of them together first.
+ */
+static int levers(int from, int to)
+{
+	enum { TESTS = 10, RAM_UV = 1150000, CTRL_UV = 950000 };
+	struct { const char *name; int rl, use; unsigned ram, uv; } set[] = {
+		{ "all three", 36, 1, RAM_UV, CTRL_UV },
+		{ "as before", 32, 1, 0, 900000 },
+		{ "read latency 36", 36, 1, 0, 900000 },
+		{ "RAM 1150 mV", 32, 1, RAM_UV, 900000 },
+		{ "controller 950 mV", 32, 1, 0, CTRL_UV },
+	};
+	enum { SETS = sizeof set / sizeof *set };
+	static const int shifts[] = { 0, 2, -2 };
+	char t[LIVE] = "", *p;
+	struct shot s;
+	int r;
+
+	load_tune();
+	if (!ntuned) {
+		say("No tuned delays yet, run tune first.\n");
+		return -ENOENT;
+	}
+	proc_read(t, sizeof t);
+	int mem = (p = strstr(t, "vdd_mem_uv=")) ? atoi(p + 11) : 0;
+	if (mem > 0)
+		say("BUCK7, by Samsung's board file the RAM's own supply: %.2f mV\n", mem / 1000.0);
+	else
+		say("BUCK7 can't be read (%d).\n", mem);
+	r = set_levers(32, RAM_UV);
+	if (r) {
+		say("I leave the RAM voltage alone (%s).\n", strerror(-r));
+		set[0].name = "latency + controller";
+		set[0].ram = set[3].use = 0;
+	}
+	/* at stock speed first, where every setting has to work */
+	for (int i = 0; i < SETS; i++) {
+		if (!set[i].use)
+			continue;
+		if ((r = set_levers(set[i].rl, set[i].ram)))
+			return r;
+		shot_uv = set[i].uv;
+		for (int k = 0; k < 5; k++) {
+			if ((r = run_shot(1552, "", &s)))
+				return r;
+			if (s.lane[0] || s.lane[1]) {
+				say("1552 MHz with %s gives wrong data, so that setting is not right. Please send me this.\n", set[i].name);
+				return 0;
+			}
+		}
+	}
+	say("All settings are clean at 1552 MHz.\n");
+	sweep_passes = 8;
+	for (int mhz = from; mhz <= to; mhz += 32) {
+		struct tune t0;
+		int wrong_all = 0;
+		tune_at(mhz, &t0);
+		say("%d MHz\n", mhz);
+		sync();
+		usleep(20000);
+		for (int i = 0; i < SETS; i++) {
+			unsigned best = ~0u, bits, best_mb = 0, mb;
+			int wrong, best_wrong = 0, best_shift = 0;
+			if (!set[i].use)
+				continue;
+			if ((r = set_levers(set[i].rl, set[i].ram)))
+				return r;
+			shot_uv = set[i].uv;
+			say("  %-21s", set[i].name);
+			usleep(4000);
+			for (int k = 0; k < 3 && best; k++) {
+				bits = mb = wrong = 0;
+				for (int n = 0; n < TESTS; n++) {
+					r = tune_shot(&t0, 0, -1, shifts[k], shifts[k], NULL, &s);
+					if (r == -EIO) {
+						say(" the PLL doesn't lock, this is its end.\n");
+						return 0;
+					}
+					if (r)
+						return r;
+					bits += s.lane[0] + s.lane[1];
+					wrong += s.lane[0] || s.lane[1];
+					mb += s.passes / 4;
+				}
+				if (bits < best) {
+					best = bits;
+					best_wrong = wrong;
+					best_mb = mb;
+					best_shift = shifts[k];
+				}
+			}
+			if (best)
+				say(" %d of %d tests wrong, %u bits in %u MB (write delay %+d)\n",
+				    best_wrong, TESTS, best, best_mb, best_shift);
+			else
+				say(" clean, %u MB (write delay %+d)\n", best_mb, best_shift);
+			if (!i)
+				wrong_all = best_wrong;
+		}
+		if (wrong_all == TESTS) {
+			say("Even everything together fails every time, so this is the end.\n");
+			break;
+		}
+	}
+	return 0;
+}
+
 /* The module itself looks at the display's power switch and refuses while it is on. */
 static int wait_dark(void)
 {
@@ -1379,10 +1529,29 @@ static unsigned mv_arg(const char *a)
 
 int main(int argc, char **argv)
 {
+	for (int i = 2; i < argc; i++) {	/* options come out of the way */
+		unsigned uv = 0;
+		char *eq = strchr(argv[i], '=');
+		if (eq)
+			uv = mv_arg(eq + 1);
+		if (!strcmp(argv[i], "rl36"))
+			opt_rl = 36;
+		else if (!strncmp(argv[i], "ram=", 4))
+			opt_ram = uv;
+		else if (!strncmp(argv[i], "mv=", 3))
+			shot_uv = uv;
+		else
+			continue;
+		memmove(argv + i, argv + i + 1, (argc - i) * sizeof *argv);
+		argc--;
+		i--;
+	}
+
 	const char *cmd = argc > 1 ? argv[1] : "";
 	int is_try = !strcmp(cmd, "try") && argc >= 3, is_climb = !strcmp(cmd, "climb") && argc >= 4;
 	int is_proof = !strcmp(cmd, "proof") && argc >= 3, is_sweep = !strcmp(cmd, "sweep") && argc >= 3;
 	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
+	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
 
@@ -1395,8 +1564,8 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | untune | stock\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | untune | stock\n   options: rl36 ram=mV mv=mV\n");
 		return 2;
 	}
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
@@ -1415,11 +1584,12 @@ int main(int argc, char **argv)
 	signal(SIGABRT, on_signal);
 	put("/sys/power/wake_lock", "miflab");
 	find_cpus();
-	if (is_sweep || is_tune || is_table) {
+	if (is_sweep || is_tune || is_table || is_levers) {
 		say("Turn the screen off with the power button and leave the phone alone for some minutes.\n");
 		r = take_over();
 		if (!r && !(r = wait_dark()))
-			r = is_table ? kernel_table() : is_tune ? tune(atoi(argv[2]) > 1552 ? atoi(argv[2]) : 1568, atoi(argv[3]),
+			r = is_levers ? levers(atoi(argv[2]), atoi(argv[3])) :
+			    is_table ? kernel_table() : is_tune ? tune(atoi(argv[2]) > 1552 ? atoi(argv[2]) : 1568, atoi(argv[3]),
 					   argc > 4 && atoi(argv[4]) >= 4 ? atoi(argv[4]) : 32) :
 				      sweep(argc - 2, argv + 2);
 		if (r)

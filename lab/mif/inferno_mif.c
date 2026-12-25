@@ -21,6 +21,10 @@
  *                         of 3, "heat 1" is Samsung's rule again
  *         "lanes W0..W3 R0..R3"  write and read delay offsets per channel for the
  *                         steps after this, hex, two byte lanes each (0x80 = minus)
+ *         "shift N"       the same offset for all lanes, through the kernel's table
+ *         "rl 32|36"      read latency for the next step or shot, 32 is Samsung's
+ *         "ramv UV"       the RAM chips' own supply, at most 1168750, 0 = back
+ *         "hop N LEVEL"   N times down to a random level up to LEVEL and back
  *         "shot ..."      one short test with everything else stopped, mif_shot.h
  *         "release"       stock, and let devfreq scale again
  *   read                  live registers, voltage and the counted clock
@@ -41,14 +45,18 @@
 #include <linux/suspend.h>
 #include <linux/reboot.h>
 #include <linux/regulator/consumer.h>
+#include <linux/device.h>
+#include <linux/i2c.h>
+#include <linux/mfd/samsung/core.h>
+#include <linux/mfd/samsung/s2mps15.h>
 #include <mach/apm-exynos.h>
 #include "mif_rows.h"
 
 #define STOCK_KHZ	1552000
 #define STOCK_PLL	3104000000UL
-#define MAX_MHZ		2048	/* typing guard, not a chip limit */
+#define MAX_MHZ		2200	/* typing guard, not a chip limit */
 #define MIN_UV		775000
-#define MAX_UV		900000	/* the PMIC node allows 1000000 */
+#define MAX_UV		950000	/* Samsung's table ends at 900000, the PMIC node at 1000000 */
 #define ID_MIF		3
 
 /* GPU772 addresses. No KASLR; checked against kallsyms and contents at load. */
@@ -110,9 +118,10 @@ static union { struct pm_qos_request req; char pad[512]; } qos;
 static union { struct pm_qos_request req; char pad[512]; } cap_qos;
 static bool held, capped, gpu_rule_off, heat_rule_off;
 static unsigned int applied_mhz;	/* 0 = stock */
+static unsigned int hops;
 static struct hrtimer lock_guard;
 static bool no_lock;
-static u32 guard_last;
+static u32 guard_last, guard_pms;
 
 /*
  * The kernel's PLL code waits for the lock bit without a limit. If a step does
@@ -122,7 +131,8 @@ static enum hrtimer_restart lock_guard_fn(struct hrtimer *t)
 {
 	u32 con = readl_relaxed(pll_con);
 
-	if ((con & PLL_EN) && !(con & PLL_LOCK)) {
+	/* only our own setting; Samsung's lower ones always lock */
+	if ((con & PLL_EN) && !(con & PLL_LOCK) && (con & PLL_PMS_MASK) == guard_pms) {
 		if (guard_last == con) {
 			con = (con & ~(PLL_PMS_MASK | PLL_EN)) | PMS(3, 388, 0);
 			writel(con, pll_con);
@@ -144,6 +154,8 @@ static enum hrtimer_restart lock_guard_fn(struct hrtimer *t)
 #define MAX_LANE	30
 static u32 lanes[8];		/* write, read */
 static bool lanes_on;
+static unsigned int read_latency = 32;
+static u32 table_shift;		/* the same for all lanes, through the PHY speed table */
 
 static void put_lanes(bool on)
 {
@@ -182,55 +194,87 @@ static u64 opp_uv_for(u32 uv)
 	return off >= -100000 && off <= 150000 ? uv + off : uv;
 }
 
-/*
- * Caller holds the driver lock and has checked that level 0 is running. With
- * r = NULL the clock is stock, and so is the voltage unless uv is given.
- */
-static void switch_level0(unsigned int mhz, const struct mif_row *r, u32 uv)
+/* What a step changes in the kernel's tables, and what was there before. */
+static struct lent {
+	struct opp_row opp;
+	struct pll_row pll;
+	u32 volt_max, drex[16], phy[24];
+} was;
+static struct {
+	unsigned int mhz;	/* 0 = stock rows */
+	u32 uv;
+	struct mif_row row;
+} step;
+
+static void lend(void)
 {
-	struct opp_row old_opp = opp[0];
-	struct pll_row old_pll = *pll_row;
-	u32 old_max = F32(D_VOLT_MAX);
-	u32 old_drex[5], old_con3[2];
+	const struct mif_row *r = &step.row;
 
-	memcpy(old_drex, drex_row, sizeof(old_drex));
-	old_con3[0] = phy_row[12];
-	old_con3[1] = phy_row[13];
-
-	exynos7420_cl_dvfs_stop(ID_MIF, 0);
-	if (uv) {
-		opp[0].uv = opp_uv_for(uv);
-		F32(D_VOLT_MAX) = uv;
+	was.opp = opp[0];
+	was.pll = *pll_row;
+	was.volt_max = F32(D_VOLT_MAX);
+	memcpy(was.drex, drex_row, sizeof(was.drex));
+	memcpy(was.phy, phy_row, sizeof(was.phy));
+	if (step.uv) {
+		opp[0].uv = opp_uv_for(step.uv);
+		F32(D_VOLT_MAX) = step.uv;
 	}
-	if (r) {
-		opp[0].khz = mhz * 1000;
-		pll_row->rate = mhz * 2000000UL;
+	if (step.mhz) {
+		opp[0].khz = step.mhz * 1000;
+		pll_row->rate = step.mhz * 2000000UL;
 		pll_row->p = 3;
-		pll_row->m = mhz / 4;
+		pll_row->m = step.mhz / 4;
 		pll_row->s = 0;
 		drex_row[0] = r->rfcpb;
 		drex_row[1] = r->row;
 		drex_row[2] = r->data;
 		drex_row[3] = r->power;
 		drex_row[4] = r->fetch;
+		drex_row[6] = r->train;
+		drex_row[11] = r->mr2;
+		phy_row[1] = (was.phy[1] & ~0xff) | table_shift;
+		phy_row[4] = r->con1_set1;
+		phy_row[5] = r->con1_set0;
 		phy_row[12] = r->con3_set1;
 		phy_row[13] = r->con3_set0;
 	}
-	F64(D_OLD_VOLT) = 0;	/* always write the rail */
+}
 
+static void take_back(void)
+{
+	opp[0] = was.opp;
+	*pll_row = was.pll;
+	F32(D_VOLT_MAX) = was.volt_max;
+	memcpy(drex_row, was.drex, sizeof(was.drex));
+	memcpy(phy_row, was.phy, sizeof(was.phy));
+}
+
+static void guard_start(void)
+{
 	no_lock = false;
 	guard_last = 0;
+	guard_pms = PMS(3, step.mhz ? step.mhz / 4 : 388, 0);
 	hrtimer_start(&lock_guard, ktime_set(0, NSEC_PER_MSEC), HRTIMER_MODE_REL);
+}
+
+/*
+ * Caller holds the driver lock and has checked that level 0 is running. With
+ * r = NULL the clock is stock, and so is the voltage unless uv is given.
+ */
+static void switch_level0(unsigned int mhz, const struct mif_row *r, u32 uv)
+{
+	step.mhz = r ? mhz : 0;
+	step.uv = uv;
+	if (r)
+		step.row = *r;
+	exynos7420_cl_dvfs_stop(ID_MIF, 0);
+	lend();
+	F64(D_OLD_VOLT) = 0;	/* always write the rail */
+	guard_start();
 	put_lanes(r != NULL);
 	set_freq(data, 0, 0);
 	hrtimer_cancel(&lock_guard);
-
-	opp[0] = old_opp;
-	*pll_row = old_pll;
-	F32(D_VOLT_MAX) = old_max;
-	memcpy(drex_row, old_drex, sizeof(old_drex));
-	phy_row[12] = old_con3[0];
-	phy_row[13] = old_con3[1];
+	take_back();
 
 	/* The voltage loop only knows the stock rows, so it stays off in a step. */
 	if (!uv && !F64(D_VOLT_OFFSET))
@@ -267,7 +311,7 @@ static int do_set(unsigned int mhz, u32 uv)
 	if (!held)
 		return -EPERM;
 	if (mhz * 1000 <= STOCK_KHZ || mhz > MAX_MHZ || mhz % 4 ||
-	    uv < MIN_UV || uv > MAX_UV || uv % 6250 || mif_make_row(mhz, &r))
+	    uv < MIN_UV || uv > MAX_UV || uv % 6250 || mif_make_row(mhz, read_latency, &r))
 		return -EINVAL;
 
 	mutex_lock(lock);
@@ -282,6 +326,56 @@ static int do_set(unsigned int mhz, u32 uv)
 		} else {
 			applied_mhz = mhz;
 		}
+	}
+	mutex_unlock(lock);
+	return ret;
+}
+
+/*
+ * What the finished kernel does all day: from the top level to one of Samsung's
+ * lower ones and back, n times, with the kernel's own switch routine. The step
+ * stays applied; without one this tests stock.
+ */
+static int do_hop(unsigned int n, unsigned int lowest)
+{
+	struct mutex *lock = (struct mutex *)(data + D_LOCK);
+	static u32 dice = 1;
+	int ret = 0;
+	bool ours;
+
+	if (!held || !n || n > 200 || lowest < 1 || lowest > 9)
+		return -EINVAL;
+	mutex_lock(lock);
+	if (F64(D_CUR_FREQ) != STOCK_KHZ || (applied_mhz && !step_running())) {
+		mutex_unlock(lock);
+		return -EAGAIN;
+	}
+	ours = applied_mhz;
+	exynos7420_cl_dvfs_stop(ID_MIF, 0);
+	if (!ours)
+		step.mhz = step.uv = 0;
+	lend();
+	guard_start();
+	for (; n && !no_lock; n--) {
+		int level;
+
+		dice = dice * 1103515245 + 12345;
+		level = 1 + (dice >> 16) % lowest;
+		put_lanes(false);
+		set_freq(data, level, 0);
+		hops++;
+		udelay(dice >> 8 & 127);
+		put_lanes(ours);
+		set_freq(data, 0, level);
+	}
+	hrtimer_cancel(&lock_guard);
+	take_back();
+	if (no_lock) {
+		switch_level0(0, NULL, 0);
+		applied_mhz = 0;
+		ret = -EIO;
+	} else if (!ours && !F64(D_VOLT_OFFSET)) {
+		exynos7420_cl_dvfs_start(ID_MIF);
 	}
 	mutex_unlock(lock);
 	return ret;
@@ -323,6 +417,87 @@ static int do_cap(unsigned int khz)
 	for (i = 0; i < 50 && F64(D_CUR_FREQ) != want; i++)
 		msleep(20);
 	return F64(D_CUR_FREQ) == want ? 0 : -EAGAIN;
+}
+
+/*
+ * The RAM chips' own supply (VDD2 and VDDQ). The phone's device tree leaves
+ * BUCK7 of the power chip out; on Samsung's Espresso 7420 board it is "vdd_mem".
+ * Only touched if it reads like an LPDDR4 supply, which has 1060 to 1170 mV.
+ */
+#define RAM_UV_LOW	1050000
+#define RAM_UV_HIGH	1168750
+static struct sec_pmic_dev *pmic;
+static u32 ram_uv_stock;	/* 0 = never changed */
+
+static int any_device(struct device *dev, void *unused)
+{
+	return 1;
+}
+
+static int read_ram_uv(u32 *uv, u32 *zero)
+{
+	u32 b1 = 0, b7 = 0;
+	int i, mif;
+
+	if (!pmic) {
+		struct device_driver *drv = driver_find("sec_pmic", &i2c_bus_type);
+		struct device *dev = drv ? driver_find_device(drv, NULL, NULL, any_device) : NULL;
+
+		if (!dev)
+			return -ENODEV;
+		pmic = dev_get_drvdata(dev);
+		put_device(dev);
+	}
+	if (!pmic)
+		return -ENODEV;
+	/* two versions of the chip count from 300 or 400 mV; VDD_MIF tells which */
+	for (i = 0; i < 20; i++) {
+		mif = regulator_get_voltage((struct regulator *)F64(D_VDD));
+		if (sec_reg_read(pmic, S2MPS15_REG_B1CTRL2, &b1) ||
+		    sec_reg_read(pmic, S2MPS15_REG_B7CTRL2, &b7))
+			return -EIO;
+		*zero = mif - (b1 & 0xff) * 6250;
+		*uv = *zero + (b7 & 0xff) * 6250;
+		if (*zero == 300000 || *zero == 400000)
+			return 0;
+	}
+	return -ERANGE;
+}
+
+/* uv = 0 goes back to what was there before */
+static int do_ram_uv(u32 uv)
+{
+	u32 now_uv, zero, check;
+	int ret;
+
+	if (!uv && !ram_uv_stock)
+		return 0;
+	if (uv && !held)
+		return -EPERM;
+	ret = read_ram_uv(&now_uv, &zero);
+	if (ret)
+		return ret;
+	if (now_uv < RAM_UV_LOW || now_uv > RAM_UV_HIGH)
+		return -ENODEV;
+	if (!uv)
+		uv = ram_uv_stock;
+	else if (uv > RAM_UV_HIGH || uv % 6250 || uv < (ram_uv_stock ? ram_uv_stock : now_uv))
+		return -EINVAL;
+	if (!ram_uv_stock)
+		ram_uv_stock = now_uv;
+	while (now_uv != uv) {
+		now_uv += now_uv < uv ? 6250 : -6250;
+		ret = sec_reg_write(pmic, S2MPS15_REG_B7CTRL2, (now_uv - zero) / 6250);
+		if (ret)
+			return ret;
+		usleep_range(500, 1000);
+	}
+	ret = read_ram_uv(&check, &zero);
+	if (!ret && check != uv)
+		ret = -EIO;
+	if (!ret && uv == ram_uv_stock)
+		ram_uv_stock = 0;
+	return ret;
 }
 
 /* What the finished kernel would do for good: a zero turns the rule off. */
@@ -399,6 +574,9 @@ static void do_release(void)
 {
 	do_stock();
 	memset(lanes, 0, sizeof(lanes));
+	table_shift = 0;
+	read_latency = 32;
+	do_ram_uv(0);
 	do_gpu_rule(false);
 	do_heat_rule(false);
 	if (capped) {
@@ -457,8 +635,8 @@ static int mif_show(struct seq_file *m, void *unused)
 	sel = readl(topc + 0x214);
 	stat = readl(topc + 0x414);
 	div = ((con >> 8) & 0x3f) << (con & 7);
-	seq_printf(m, "step=%u running=%d held=%d devfreq_khz=%lu\n",
-		   applied_mhz, step_running(), held, F64(D_CUR_FREQ));
+	seq_printf(m, "step=%u running=%d held=%d devfreq_khz=%lu hops=%u\n",
+		   applied_mhz, step_running(), held, F64(D_CUR_FREQ), hops);
 	seq_printf(m, "pll_con=%08x p=%u m=%u s=%u lock=%u pll_khz=%u sel=%08x stat=%08x\n",
 		   con, (con >> 8) & 0x3f, (con >> 16) & 0x3ff, con & 7,
 		   !!(con & PLL_LOCK),
@@ -475,6 +653,9 @@ static int mif_show(struct seq_file *m, void *unused)
 	seq_printf(m, "vdd_mif_uv=%d asked_uv=%lu undervolt_uv=%d\n",
 		   regulator_get_voltage((struct regulator *)F64(D_VDD)),
 		   F64(D_OLD_VOLT), *(s32 *)VA_UV_OFFSET);
+	i = read_ram_uv(&con, &div);
+	seq_printf(m, "vdd_mem_uv=%d vdd_mem_stock_uv=%u rl=%u\n", i ? i : (int)con,
+		   ram_uv_stock ? ram_uv_stock : i ? 0 : con, read_latency);
 	seq_printf(m, "gpu_rule=%s heat_rule=%s heat_level=%u\n",
 		   gpu_rule_off ? "off" : "on", heat_rule_off ? "moved" : "stock",
 		   heat_level());
@@ -515,6 +696,20 @@ static ssize_t mif_write(struct file *f, const char __user *ub, size_t n,
 		ret = do_hold();
 	else if (!strncmp(buf, "lanes ", 6))
 		ret = do_lanes(buf);
+	else if (sscanf(buf, "shift %u", &mhz) == 1) {
+		if (mhz > 15)
+			ret = -EINVAL;
+		else
+			table_shift = mhz;
+	} else if (sscanf(buf, "rl %u", &mhz) == 1) {
+		if (mhz != 32 && mhz != 36)
+			ret = -EINVAL;
+		else
+			read_latency = mhz;
+	} else if (sscanf(buf, "ramv %u", &mhz) == 1)
+		ret = do_ram_uv(mhz);
+	else if (sscanf(buf, "hop %u %u", &mhz, &uv) == 2)
+		ret = do_hop(mhz, uv);
 	else if (!strncmp(buf, "shot ", 5))
 		ret = do_shot(buf);
 	else if (!strncmp(buf, "stock", 5))

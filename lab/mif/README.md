@@ -19,8 +19,20 @@
 - `emu_test.py`: runs the built module against the real GPU772 `Image`.
 - `test_miflab.c`: the tool with a fake kernel side and a planted wrong bit.
 
-Not covered: RL 36 / WL 16 (the band above 1600 MHz). The DREX bit layout for
-WL 16 is not known, so all steps keep RL 32 / WL 14.
+- `miflab levers FROM TO`: at each speed, the same short stopped-phone tests with one
+  thing changed at a time: read latency 36, the RAM's own supply, the controller's.
+- `rl36`, `ram=mV` and `mv=mV` set the same things for the other commands.
+
+Read latency 36: the field sits in DREX_TimingData, DREX_Train_Timing, PHY_DVFS_CON1
+and the MR2 command; the encoding follows from Samsung's rows (RL 6 to 32). Write
+latency stays 14, WL 16 is not in any of their rows.
+
+RAM supply: the phone's device tree leaves out BUCK7 of the S2MPS15. In
+`exynos7420-espresso7420.dts` it is `vdd_mem`, 900 to 1300 mV. The module only
+touches it if it reads 1050 to 1168.75 mV, goes up in 6.25 mV steps to at most
+1168.75 (LPDDR4 allows 1170) and puts it back on release, suspend and reboot.
+
+`hop N LEVEL` (module): N switches from the top row to random lower levels and back.
 
 ```sh
 make -C $OUT ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- M=$PWD modules

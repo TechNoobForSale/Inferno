@@ -38,7 +38,7 @@ def cstr(a):
 
 # ---- hardware model -------------------------------------------------------
 regs, log, seq = {}, [], []
-S = dict(mux='pll', uv=806250, time=0, lockmax=2048, spin=0, locked={}, cl=True, now=None, irq=False, heap=0, heat=3)
+S = dict(mux='pll', uv=806250, time=0, lockmax=2048, spin=0, locked={}, cl=True, now=None, irq=False, buck7=128, heap=0, heat=3)
 PLL = 0x10570150
 def pll_mhz():
     c = regs[PLL]; return 24 * (c >> 16 & 0x3ff) / ((c >> 8 & 63) << (c & 7)) / 2
@@ -68,6 +68,7 @@ def mmio_w(uc, off, size, v, ud):
             S['now'] = (pll_mhz(), S['uv'], snap())
             S.setdefault('hist', []).append(S['now'] + ({k: v for k, v in regs.items() if k & 0xff0ff in (0x20020, 0x20030, 0x200b8)},))
         S['mux'] = new
+    if off & 0xfffff == 0x10 and 0x10800000 <= off < 0x10c00000 and v & 0xfff00 == 0x800: S['mr2'] = v
     regs[off] = v
 u.mmio_map(IO + 0x10000000, 0x1000000, lambda uc, o, s, d: mmio_r(uc, o + 0x10000000, s, d), None,
            lambda uc, o, s, v, d: mmio_w(uc, o + 0x10000000, s, v, d), None)
@@ -164,6 +165,7 @@ def varargs(first):
 def snap():
     d = lambda i, o: regs.get(0x10800000 + i * 0x100000 + o, 0)
     return [(d(i, 0x20) & 255, d(i, 0x34), d(i, 0x38), d(i, 0x3c), d(i, 0x4c), d(i, 0x200c4) & 0xfff) for i in range(4)]
+offs = lambda: [regs.get(0x10820000 + i * 0x100000 + o, 0) for o in (0x30, 0x20) for i in range(4)]
 held = []
 def QOS(v): S['cap'] = v
 def call(n):
@@ -220,6 +222,15 @@ def call(n):
     if n == 'mod_delayed_work_on': assert ga(2) == HEAT; return 0
     if n == 'flush_delayed_work': assert ga(0) == HEAT and held in ([], [local['op_lock']]); S['flush'] = S.get('flush', 0) + 1; return 0
     if n == 'regulator_get_voltage': return S['uv']
+    if n == 'driver_find': assert cstr(ga(0)) == 'sec_pmic'; return HEAP + 0xe020
+    if n == 'driver_find_device': return HEAP + 0xe028
+    if n == 'dev_get_drvdata': assert ga(0) == HEAP + 0xe028; return HEAP + 0xe030
+    if n == 'sec_reg_read':
+        assert ga(0) == HEAP + 0xe030 and ga(1) in (0x1a, 0x26)
+        w32(ga(2), (S['uv'] - 300000) // 6250 if ga(1) == 0x1a else S['buck7']); return 0
+    if n == 'sec_reg_write':
+        assert ga(0) == HEAP + 0xe030 and ga(1) == 0x26 and abs(ga(2) - S['buck7']) == 1
+        S['buck7'] = ga(2); S.setdefault('b7', []).append(ga(2) * 6250 + 300000); return 0
     if n == 'exynos7420_cl_dvfs_stop': S['cl'] = False; return 0
     if n == 'exynos7420_cl_dvfs_start': S['cl'] = True; return 0
     if n == 'clk_set_parent':
@@ -227,7 +238,7 @@ def call(n):
         S['mux'] = 'pll' if par == MIF_CLK else 'bus0'
         if S['mux'] == 'pll':
             assert mmio_r(u, PLL, 4, 0) >> 29 & 1, 'switched to an unlocked PLL'
-            S['now'] = (pll_mhz(), S['uv'], snap()); log.append('running %g MHz at %d uV' % S['now'][:2])
+            S['now'] = (pll_mhz(), S['uv'], snap()); S.setdefault('runs', []).append(S['now'][:2] + (offs(), S['now'][2])); log.append('running %g MHz at %d uV' % S['now'][:2])
         return 0
     if n == 'kmem_cache_alloc_trace' or n == '__kmalloc':
         size = ga(2) if n[0] == 'k' else ga(0); a = HEAP + 0x20000 + S['heap']
@@ -297,7 +308,7 @@ assert run(local['inferno_mif_init']) == 0, log
 assert write('set 1600 850000') < 0 and S['now'] is None            # refused without hold
 assert write('hold') == 0 and log == ['qos 1552000']
 S['cl'] = True
-for bad in ('set 1552 837500', 'set 1602 837500', 'set 2052 837500', 'set 1600 906250', 'set 1600 837000', 'set 1600 700000', 'junk'):
+for bad in ('set 1552 837500', 'set 1602 837500', 'set 2204 837500', 'set 1600 956250', 'set 1600 837000', 'set 1600 700000', 'junk'):
     assert write(bad) < 0 and S['now'] is None, bad
 stock_row = (0x23, 0x46588652, 0x4732BBE0, 0x404A0336, 0x4E03, 0x60E)
 for mhz in list(range(1556, 1905, 4)):
@@ -315,13 +326,41 @@ S['now'] = None; assert write('stock') == 0 and S['now'] is None     # nothing t
 
 PF, KB = HEAP + 0xb000, HEAP + 0xc000
 # delay offsets: on with the step, gone with it
-offs = lambda: [regs.get(0x10820000 + i * 0x100000 + o, 0) for o in (0x30, 0x20) for i in range(4)]
 L = [0x505, 0x606, 0x605, 0x586, 0x303, 0x203, 0x83, 0x304]; ON = 'lanes ' + ' '.join('%x' % x for x in L)
 assert write('lanes 1 2 3') == -22 and write(ON.replace('505', '51f')) == -22 and write(ON) == 0 and offs() == [0] * 8
 assert write('set 1808 900000') == 0 and offs() == L and 'lanes=0505/0303 0606/0203 ' in show()
 assert write('stock') == 0 and offs() == [0] * 8 and S['now'][0] == 1552
 assert write('set 1808 900000') == 0 and offs() == L and write('release') == 0 and offs() == [0] * 8
 assert write('hold') == 0 and write('set 1808 900000') == 0 and offs() == [0] * 8 and write('stock') == 0
+assert write('shift 16') == -22 and write('shift 5') == 0 and write('set 1808 900000') == 0
+assert all(regs[0x108200b8 + i * 0x100000] & 0xff == 5 for i in range(4)) and offs() == [0] * 8
+assert write('stock') == 0 and all(regs[0x108200b8 + i * 0x100000] & 0xff == 0 for i in range(4)) and write('shift 0') == 0; same()
+# hopping: every switch must run Samsung's lower rows and our top row, with and without the offsets
+assert write('hop 5 10') == -22 and write('hop 0 9') == -22 and write(ON) == 0
+for step in (0, 1872):
+    if step: assert write('set 1872 900000') == 0
+    S['runs'] = []; assert write('hop 60 9') == 0; same()
+    top = [x for x in S['runs'] if x[0] == (step or 1552)]; low = [x for x in S['runs'] if x[0] < 1552]
+    print('hop', step or 1552, sorted({x[:2] for x in low}), 'top at', {x[1] for x in top})
+    assert len(top) == len(low) == 60 and len({x[0] for x in low}) == 9 and S['runs'][-1] in top
+    assert {x[1] for x in top} == {900000 if step else 806250} and all(x[1] <= (900000 if step else 837500) for x in low)
+    assert all(x[2] == (L if step else [0] * 8) for x in top) and all(x[2] == [0] * 8 for x in low)
+    assert len({str(x[3]) for x in top}) == 1 and S['cl'] == (not step)
+assert 'step=1872 running=1' in show() and 'hops=120' in show() and write('stock') == 0 and S['now'][0] == 1552 and offs() == [0] * 8
+# read latency 36 reaches the controller, the training unit, the PHY and the chips; 32 is Samsung's
+rl = lambda: [(regs[0x10800038 + c] & 63, regs[0x10800000 + TRAIN + c] >> 4 & 31, regs[0x108200bc + c] >> 16 & 63, S['mr2']) for c in range(0, 1 << 22, 1 << 20)]
+TRAIN = 0x410
+stock_rl = [(32, 20, 32, 0x2008b4)] * 4; assert rl() == stock_rl
+assert write('rl 34') == -22 and write('rl 36') == 0 and write('set 1936 950000') == 0 and rl() == [(36, 21, 36, 0x2008b8)] * 4 and S['uv'] == 950000
+assert write('set 1936 956250') == -22 and write('hop 5 9') == 0 and rl() == [(36, 21, 36, 0x2008b8)] * 4
+assert write('stock') == 0 and rl() == stock_rl and write('rl 32') == 0 and write('set 1936 900000') == 0 and rl() == stock_rl and write('stock') == 0; same()
+# the RAM chips' supply: small steps, only upwards from what it was, and back
+assert 'vdd_mem_uv=1100000 vdd_mem_stock_uv=1100000 rl=32' in show() and 'b7' not in S
+assert [write('ramv %d' % x) for x in (1093750, 1175000, 1101000)] == [-22] * 3 and 'b7' not in S
+assert write('ramv 1150000') == 0 and S['b7'] == list(range(1106250, 1150001, 6250)) and 'vdd_mem_uv=1150000 vdd_mem_stock_uv=1100000' in show()
+assert write('ramv 1112500') == 0 and S['buck7'] == 130 and write('ramv 0') == 0 and S['buck7'] == 128
+assert write('ramv 1168750') == 0 and write('release') == 0 and S['buck7'] == 128 and write('ramv 1125000') == -1 and write('hold') == 0
+S['buck7'] = 80; assert write('ramv 1125000') == -19 and S['buck7'] == 80; S['buck7'] = 128      # not a RAM supply
 # the GPU driver's 1464 MHz rule, off and back on
 assert write('gpucap 0') == -19
 u.mem_write(PF + 0x1a0, struct.pack('<II', 1464000, 700)); w64(0xffffffc001700c18, KB); w64(KB + 0x1d50, PF)
@@ -368,7 +407,7 @@ def shot(s):
     if S['hist']: assert S['hist'][-1][:3] == (1552, S['hist'][0][1], [stock_row] * 4), S['hist'][-1]
     assert not any(v for k, v in regs.items() if k & 0xff0ff in (0x20020, 0x20030)), 'offsets left behind'
     return r
-for bad in ('shot 1552', 'shot 1540 900000 2', 'shot 1808 950000 2', 'shot 1808 900000 0', 'shot 1808 900000 2 c4.30:ff:1',
+for bad in ('shot 1552', 'shot 1540 900000 2', 'shot 1808 956250 2', 'shot 1808 900000 0', 'shot 1808 900000 2 c4.30:ff:1',
             'shot 1808 900000 2 c0.4:ff:1', 'shot 1808 900000 2 junk'):
     assert shot(bad) == -22 and not S['hist'], bad
 u.mem_write(HEAP + 0xf000, b'\1' * 0x1000)                             # storage busy at first
@@ -384,6 +423,11 @@ assert 'first pa=%x ' % S['phys'][0][0] in t
 assert shot('shot 1808 900000 9 c2.30:ff00:1400 c2.50:1000000:1000000') == 0; t = shown(); print(t)
 assert 'err=0' in t and 'passes=1 ' in t and regs[0x10a20050] == 0 and shot('shot 1808 900000 1 c2.50:ff:1') == -22
 assert shot('shot 1552 850000 1') == 0 and S['hist'][0][:3] == (1552, 850000, [stock_row] * 4)
+assert write('rl 36') == 0
+for f in (1552, 1936):
+    assert shot('shot %d 900000 2' % f) == 0 and 'err=0 warm=0 lane0=0' in shown()
+    assert S['hist'][0][0] == f and [x[2] & 63 for x in S['hist'][0][2]] == [36] * 4 and rl() == stock_rl
+assert write('rl 32') == 0
 S['lockmax'] = 1700; x = shot('shot 1808 900000 1'); assert x == -5 and [h[0] for h in S['hist']] == [1552], (x, S['hist']); S['lockmax'] = 2048
 for i in range(4): regs[0x10890014 + i * 0x100000] = 1 << 17                 # background correction on: refuse
 assert shot('shot 1808 900000 1') == -6 and not S['hist']

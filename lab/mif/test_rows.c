@@ -4,11 +4,15 @@ int main(void)
 {
 	struct mif_row r; int bad = 0;
 	/* Samsung's 1552 MHz row, with tRP 9 instead of 8 */
-	if (mif_make_row(1552, &r) || r.rfcpb != 0x2323 || r.row != 0x46598652 ||
-	    r.data != 0x4732BBE0 || r.power != 0x404A0336 || r.fetch != 0x4E03)
+	if (mif_make_row(1552, 32, &r) || r.rfcpb != 0x2323 || r.row != 0x46598652 ||
+	    r.data != 0x4732BBE0 || r.power != 0x404A0336 || r.fetch != 0x4E03 ||
+	    r.train != 0x319BA14A || r.mr2 != 0x2008B4 || r.con1_set1 != 0x2000B000 || r.con1_set0 != 0x2000B0)
 		bad = printf("1552 row mismatch %x %x %x %x %x\n", r.rfcpb, r.row, r.data, r.power, r.fetch);
-	for (unsigned f = 1552; f <= 2048; f += 4) {
-		if (mif_make_row(f, &r)) { bad = 1; printf("%u does not fit\n", f); continue; }
+	if (mif_make_row(1936, 36, &r) || (r.data & 0x3ffff) != 0x2BBE4 || r.train != 0x319BA15A || r.mr2 != 0x2008B8 ||
+	    r.con1_set1 != 0x2400B000 || r.con1_set0 != 0x2400B0 || !mif_make_row(1936, 34, &r))
+		bad = printf("RL 36 mismatch\n");
+	for (unsigned f = 1552; f <= 2200; f += 4) {
+		if (mif_make_row(f, 32, &r)) { bad = 1; printf("%u does not fit\n", f); continue; }
 		double u = 4000.0 / f;
 		struct { const char *n; double ns, min; } c[] = {
 			{"RFCpb", (r.rfcpb & 255) * u, 90}, {"RFCab", (r.row >> 24) * u, 180},

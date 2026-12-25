@@ -18,6 +18,10 @@ struct mif_row {
 	unsigned int fetch;	/* DREX_RdFetch */
 	unsigned int con3_set1;	/* PHY_DVFS_CON3, frequency field, set 1 */
 	unsigned int con3_set0;	/* PHY_DVFS_CON3, frequency field, set 0 */
+	unsigned int train;	/* DREX_Train_Timing */
+	unsigned int mr2;	/* command that writes the RAM chips' MR2 */
+	unsigned int con1_set1;	/* PHY_DVFS_CON1, read latency field, set 1 */
+	unsigned int con1_set0;	/* PHY_DVFS_CON1, read latency field, set 0 */
 };
 
 /* ceil(ps / (4 clocks)) at mhz, but at least min */
@@ -29,8 +33,15 @@ static inline unsigned int mif_units(unsigned long long ps, unsigned int mhz,
 	return n < min ? min : n;
 }
 
-/* Returns 0, or -1 when a value does not fit its register field. */
-static inline int mif_make_row(unsigned int mhz, struct mif_row *r)
+/*
+ * The read latency (with DBI) is in five places. All of Samsung's rows agree on
+ * them: DREX_TimingData bits 5:0, DREX_Train_Timing bits 8:4 = rl / 4 + 12,
+ * PHY_DVFS_CON1, and the MR2 code, 5 for 32 and 6 for 36 clocks. The write
+ * latency stays 14.
+ *
+ * Returns 0, or -1 when a value does not fit its register field.
+ */
+static inline int mif_make_row(unsigned int mhz, unsigned int rl, struct mif_row *r)
 {
 	unsigned int rfcpb = mif_units(90000, mhz, 0);
 	unsigned int rfc = mif_units(180000, mhz, 0);
@@ -51,17 +62,21 @@ static inline int mif_make_row(unsigned int mhz, struct mif_row *r)
 	if (rfcpb > 255 || rfc > 255 || rrd > 15 || rp > 15 || rcd > 15 ||
 	    rc > 63 || ras > 63 || wtr > 15 || wr > 15 || rtp > 15 ||
 	    faw > 63 || xsr > 1023 || xp > 15 || mrd > 15 || fetch > 255 ||
-	    mhz > 0xfff)
+	    mhz > 0xfff || (rl != 32 && rl != 36))
 		return -1;
 
 	r->rfcpb = rfcpb << 8 | rfcpb;
 	r->row = rfc << 24 | rrd << 20 | rp << 16 | rcd << 12 | rc << 6 | ras;
-	/* low bits: RL 32 with DBI, WL 14 and turnarounds, as at 1552 */
-	r->data = wtr << 28 | wr << 24 | rtp << 20 | 0x2BBE0;
+	/* low bits: WL 14 and turnarounds as at 1552, read latency */
+	r->data = wtr << 28 | wr << 24 | rtp << 20 | 0x2BBC0 | rl;
 	r->power = faw << 26 | xsr << 16 | xp << 8 | xp << 4 | mrd;
 	r->fetch = fetch << 8 | 0x03;
 	r->con3_set1 = 0x08000000 | mhz << 12;
 	r->con3_set0 = 0x04000000 | mhz;
+	r->train = 0x319BA00A | (rl / 4 + 12) << 4;
+	r->mr2 = 0x00200800 | (rl == 36 ? 0x2E : 0x2D) << 2;
+	r->con1_set1 = rl << 24 | 0xB000;
+	r->con1_set0 = rl << 16 | 0xB0;
 	return 0;
 }
 

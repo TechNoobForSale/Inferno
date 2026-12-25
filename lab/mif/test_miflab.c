@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 static unsigned mhz = 1552, uv = 806250;
-static unsigned capped;
+static unsigned capped, rl = 32, ram = 1100000;
 static int proc_write(const char *);
 static int proc_read(char *, int);
 static int proc_read_file(const char *, char *, int);
@@ -46,6 +46,9 @@ static int fake_shot(const char *s)
 			if (!k) o += table[i] - (f - 1552) * 54 / 2560;	/* the drift seen on the phone */
 			if (o < shrink - win[k][i][0] || o > win[k][i][1] - shrink) bad[i & 1] += 3;
 		}
+	/* the RAM's own limit: 1920, 60 MHz more with latency 36, 20 more with 1150 mV */
+	int over = f - 1920 - (rl == 36 ? 60 : 0) - (ram == 1150000 ? 20 : 0);
+	if (over > 0 && getenv("LIMIT") && rand() % 100 < over) bad[1] += over;
 	snprintf(shot_line, sizeof shot_line, "err=0 warm=0 lane0=%d lane1=%d dq=%04x beat=0008 in_ram=%d reading=0 passes=%d us=%d dll=2e805f07\n",
 		 bad[0], bad[1], (bad[0] ? 4 : 0) | (bad[1] ? 0x2000 : 0), bad[0] + bad[1], p * 6, 700 * (p + 4));
 	return 0;
@@ -62,6 +65,12 @@ static int proc_write(const char *s)
 		unsigned f, v; sscanf(s, "set %u %u", &f, &v);
 		if (f == 1632) return -EIO;
 		mhz = f; uv = v;
+	} else if (sscanf(s, "rl %u", &rl) == 1) {
+		return 0;
+	} else if (sscanf(s, "ramv %u", &ram) == 1) {
+		if (ram && getenv("NORAM")) return -ENODEV;
+		if (!ram) ram = 1100000;
+		return 0;
 	} else if (!strncmp(s, "lanes ", 6)) {
 		printf("[%s]\n", s);
 	} else if (sscanf(s, "cap %u", &capped) == 1) {
@@ -82,7 +91,7 @@ static int64_t plant(unsigned round, uint64_t *bytes)
 }
 static int proc_read(char *b, int n)
 {
-	return snprintf(b, n, "step=%u running=%d held=1 devfreq_khz=1552000\npll_con=0 pll_khz=%u\nvdd_mif_uv=%u\ngpu_rule=on\ndll=%s\ncounted_khz=%u 0 0 0 0 0 0 0\n",
+	return snprintf(b, n, "step=%u running=%d held=1 devfreq_khz=1552000\npll_con=0 pll_khz=%u\nvdd_mif_uv=%u\nvdd_mem_uv=1100000 vdd_mem_stock_uv=1100000 rl=32\ngpu_rule=on\ndll=%s\ncounted_khz=%u 0 0 0 0 0 0 0\n",
 			mhz == 1552 ? 0 : mhz, mhz != 1552, mhz * 1000, uv,
 			mhz > 1552 ? "10100070/2e805b07 10100070/2e005b07 10100070/2f005d07 10100070/30005d07 " :
 			"10100070/2e805f07 10100070/2e005d07 10100070/2f005f07 10100070/30006007 ", mhz * 500);

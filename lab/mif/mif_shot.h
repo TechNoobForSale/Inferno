@@ -186,7 +186,6 @@ static void shot_leave(void)
 
 static int shot_enter(void)
 {
-	u32 drex[5], con3[2];
 	int i;
 
 	sh.disp = readl(disp_status);
@@ -214,16 +213,12 @@ static int shot_enter(void)
 		shot_leave();
 		return -EIO;
 	}
-	memcpy(drex, drex_row, sizeof(drex));
-	memcpy(con3, phy_row + 12, sizeof(con3));
-	if (sh.mhz * 1000 != STOCK_KHZ) {
-		memcpy(drex_row, &sh.row, sizeof(drex));	/* same order */
-		phy_row[12] = sh.row.con3_set1;
-		phy_row[13] = sh.row.con3_set0;
-	}
+	step.mhz = sh.mhz * 1000 != STOCK_KHZ || read_latency != 32 ? sh.mhz : 0;
+	step.uv = 0;
+	step.row = sh.row;
+	lend();
 	mif_preset(data, 0, 0);
-	memcpy(drex_row, drex, sizeof(drex));
-	memcpy(phy_row + 12, con3, sizeof(con3));
+	take_back();
 	for (i = 0; i < sh.regs; i++) {
 		struct shot_reg *r = &sh.reg[i];
 
@@ -447,7 +442,7 @@ static int do_shot(const char *s)
 	}
 	if ((*s && *s != '\n') || !held || !sh.passes || sh.passes > 200 ||
 	    sh.mhz * 1000 < STOCK_KHZ || sh.mhz > MAX_MHZ || sh.mhz % 4 ||
-	    uv < MIN_UV || uv > MAX_UV || uv % 6250 || mif_make_row(sh.mhz, &sh.row))
+	    uv < MIN_UV || uv > MAX_UV || uv % 6250 || mif_make_row(sh.mhz, read_latency, &sh.row))
 		return -EINVAL;
 	ret = shot_alloc();
 	if (ret)
