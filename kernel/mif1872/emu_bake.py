@@ -131,7 +131,10 @@ for owner_max in (1872000, 1552000, 1264000, 0, 2 ** 40):
     assert ask(1872000) == low and poll(3)[1] == low and poll(5)[1] == low and ask(2 ** 32 - 1) == low and poll(3)[1] == low
     S['asleep'] = False; assert run(RESU, DEV) == 0 and not held and S['qos'] == 100000
     assert r64(DF + 0x368) == (owner_max if owner_max <= 1872000 else 1872000) and r64(DATA + 0x120) == up; cur = FREQ.index(up); S['asleep'] = up == low; check(cur); S['asleep'] = False      # same speed: sleep's voltage stays until the next switch, as in Samsung's kernel
-w64(DF + 0x368, 1872000)
+# somebody locks it to 1872 as minimum and maximum: still 1552 in sleep
+w64(DF + 0x368, 1872000); want['others'] = 0; ask(1872000); w64(DF + 0x360, 1872000); assert run(SUSP, DEV) == 0 and r64(DATA + 0x120) == 1552000
+S['asleep'] = True; assert ask(100000) == 1552000 and ask(1872000) == 1552000; S['asleep'] = False
+assert run(RESU, DEV) == 0 and r64(DATA + 0x120) == 1872000; cur = 0; w64(DF + 0x360, 100000)
 print('limits, heat and sleep passed')
 
 # ---- cold phone: +37.5 mV, never above 900 mV, voltage control off only at 1872 ----
