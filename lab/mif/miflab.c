@@ -27,6 +27,10 @@
  *   miflab levers FROM TO       what moves the limit: read latency, the RAM's own
  *                               voltage or the controller's? Android is stopped
  *                               during every test, so wrong data harms nothing
+ *   miflab kernel [MIN]         for a kernel with 1872 MHz built in, without the module: 1552
+ *                               against 1872, then switching through the kernel's own limits
+ *   miflab sleep [MIN] [MHZ]    the same kernel: fills memory, goes on in the background and
+ *                               checks it after every sleep; miflab report shows the result
  *   miflab stock                back to stock now
  *
  * Options for try, climb, proof, sweep, tune:
@@ -138,7 +142,59 @@ static int keep_open(void)
 	int f = open(PROC, O_WRONLY | O_CLOEXEC);
 	return f < 0 || write(f, "keep", 4) != 4 ? -ENOEXEC : 0;
 }
+
+/* the kernel's own limits, a write returns after the switch */
+#define DEVFREQ	"/sys/class/devfreq/exynos7-devfreq-mif/"
+static long freq_get(const char *name)
+{
+	char p[96], b[32];
+	snprintf(p, sizeof p, DEVFREQ "%s", name);
+	return proc_read_file(p, b, sizeof b) > 0 ? strtol(b, NULL, 10) : -1;
+}
+
+static int freq_put(const char *name, long khz)
+{
+	char p[96], n[24];
+	snprintf(p, sizeof p, DEVFREQ "%s", name);
+	snprintf(n, sizeof n, "%ld", khz);
+	int f = open(p, O_WRONLY | O_CLOEXEC), r = 0;
+	if (f < 0)
+		return -errno;
+	if (write(f, n, strlen(n)) < 0)
+		r = -errno;
+	close(f);
+	return r;
+}
 #endif
+
+/*
+ * A kernel with the fast step built in needs no module. The speed is then set
+ * with the kernel's own limits, so its own switching code is what gets tested.
+ */
+#define FAST_KHZ 1872000
+#define OLD_KHZ	 1552000
+static int baked;
+static long hold_khz = OLD_KHZ, own_max, own_min;
+
+static int hold(long khz)
+{
+	int r = freq_put("min_freq", 100000);
+	if (!r)
+		r = freq_put("max_freq", khz);
+	if (!r)
+		r = freq_put("min_freq", khz);
+	hold_khz = khz;
+	return r;
+}
+
+static void let_go(void)
+{
+	if (own_max <= 0)
+		return;
+	freq_put("min_freq", 100000);
+	freq_put("max_freq", own_max);
+	freq_put("min_freq", own_min);
+}
 
 static void put(const char *path, const char *s)
 {
@@ -175,7 +231,9 @@ static long get_num(const char *path)
  * has switched that rule off, and in the long error test, to keep cool.
  */
 #define GPU_WARM	600
+#ifndef DEVFREQ
 #define DEVFREQ	"/sys/class/devfreq/exynos7-devfreq-mif/"
+#endif
 
 static struct { char path[80], old[24]; } cap[2];
 
@@ -270,7 +328,10 @@ static void leave(void)
 		if (cap[i].old[0])
 			put(cap[i].path, cap[i].old);
 	gpu_free();
-	proc_write("release");
+	if (baked)
+		let_go();
+	else
+		proc_write("release");
 	put("/sys/power/wake_unlock", "miflab");
 }
 
@@ -363,6 +424,23 @@ static void cool_down(int target, int max_secs)
 	}
 }
 
+/*
+ * This phone loses one bit now and then at Samsung's own speed, always bit 20 of the
+ * word at 0x728 of some page, 1 to 0. It says nothing about a speed, so it is counted
+ * apart and the test goes on.
+ */
+static volatile int known;
+static uint64_t phys(const void *p);
+
+static int known_error(uint64_t off, uint64_t want, uint64_t got)
+{
+	if ((off & 0xfff) != 0x728 || (want ^ got) != 1 << 20 || !(want >> 20 & 1))
+		return 0;
+	known++;
+	say("  That is the known error of the stock speed (page+728, bit 20), it does not count.\n");
+	return 1;
+}
+
 #include "mif_rows.h"
 #include "gpu.h"
 #ifndef TEST_ROUND
@@ -426,12 +504,19 @@ static void *err_thread(void *p)
 				continue;
 			for (int i = 0; i < BLK; i++) {
 				uint64_t g = *(volatile uint64_t *)(q + i);
+				if (g != (pat[i] ^ k) && (((uintptr_t)(q + i)) & 0xfff) == 0x728 && d == 1 << 20 &&
+				    known_error(0x728, pat[i] ^ k, g)) {
+					d = 0;
+					break;
+				}
 				if (g != (pat[i] ^ k) && !e->bad++) {
 					e->off = (b * BLK + i) * 8;
 					e->want = pat[i] ^ k;
 					e->got = g;
 				}
 			}
+			if (!d)
+				continue;
 			if (!e->bad)
 				e->bad = 1;	/* wrong once, right when read again */
 			stop_all = 1;
@@ -576,7 +661,7 @@ static void *lat_thread(void *p)
 struct result {
 	double pll, counted, mv, rd, wr, cp, ns, gb;
 	uint64_t bad;
-	int hot, batt, left, level, left_at, gpu_mhz, fault;
+	int hot, batt, left, level, left_at, gpu_mhz, fault, khz;
 };
 
 static void parse(const char *t, struct result *r)
@@ -606,8 +691,48 @@ static int hopping;
 static volatile int hop_err;
 static volatile unsigned hops;
 
+/* one trip through the kernel's own driver, down to one of Samsung's speeds and back */
+static int baked_trip(void)
+{
+	static const long low[] = { 1552000, 1264000, 1026000, 836000, 635000, 543000 };
+	static unsigned seed = 1872;
+	int r;
+	long khz = low[((seed = seed * 1103515245 + 12345) >> 16) % 6];
+	r = freq_put("min_freq", 100000);
+	if (!r)
+		r = freq_put("max_freq", khz);
+	if (!r)
+		r = freq_put("min_freq", khz);
+	long at = r ? 0 : freq_get("cur_freq");
+	if (!r)
+		r = freq_put("max_freq", hold_khz);
+	if (!r)
+		r = freq_put("min_freq", hold_khz);
+	if (!r && at != khz)
+		return -EAGAIN;
+	return r ? r : freq_get("cur_freq") == hold_khz ? 0 : -EAGAIN;
+}
+
 static void *hop_thread(void *p)
 {
+	int late = 0;
+	while (baked && !stop_all && !finish) {
+		int r = rest ? 0 : baked_trip();
+		if (r != -EAGAIN)
+			late = 0;
+		else if (++late > 50)		/* seconds: heat, or somebody else's limit */
+			break;
+		if (r && r != -EAGAIN) {
+			hop_err = r;
+			break;
+		}
+		if (!r && !rest)
+			hops++;
+		if (r || rest)
+			usleep(100000);
+	}
+	if (baked)
+		return p;
 	while (!stop_all && !finish) {
 		int r = rest ? 0 : proc_write("hop 50 6");
 		if (r && r != -EAGAIN) {
@@ -632,6 +757,7 @@ static int measure(struct result *r, int secs, int step)
 	uint64_t gbytes = 0;
 
 	memset(r, 0, sizeof *r);
+	r->khz = hold_khz;
 	r->level = ram_level();
 	gpu_fix(gpu_full ? gpu_top : gpu_mid);
 	r->rd = bandwidth(0, live);
@@ -676,8 +802,8 @@ static int measure(struct result *r, int secs, int step)
 		int l = ram_level();
 		if (l > r->level)
 			r->level = l;
-		long f = get_num(DEVFREQ "cur_freq");
-		if (f > 0 && f != 1552000) {
+		long f = freq_get("cur_freq");
+		if (f > 0 && f != hold_khz && !(baked && hopping)) {
 			r->left_at = f / 1000;
 			break;
 		}
@@ -696,7 +822,7 @@ static int measure(struct result *r, int secs, int step)
 		}
 	}
 	if (stop_all)
-		proc_write("stock");	/* first thing after a wrong bit */
+		baked ? hold(OLD_KHZ) : proc_write("stock");	/* first thing after a wrong bit */
 	finish = 1;
 	if (hopping)
 		pthread_join(hopper, NULL);
@@ -710,8 +836,9 @@ static int measure(struct result *r, int secs, int step)
 			    cpu_order[e[i].cpu], (unsigned long long)e[i].off, (unsigned long long)e[i].want,
 			    (unsigned long long)e[i].got, (unsigned long long)e[i].bad);
 	}
-	proc_read(end, sizeof end);
-	r->left = r->left_at || (step ? !strstr(end, "running=1") && !r->bad : !strstr(end, "devfreq_khz=1552000"));
+	if (!baked)
+		proc_read(end, sizeof end);
+	r->left = r->left_at || baked ? r->left_at || (hopping && !hops) : (step ? !strstr(end, "running=1") && !r->bad : !strstr(end, "devfreq_khz=1552000"));
 	r->batt = get_num("/sys/class/power_supply/battery/temp");
 	if (logfd >= 0) {
 		(void)!write(logfd, live, strlen(live));
@@ -722,8 +849,11 @@ static int measure(struct result *r, int secs, int step)
 
 static void show(const struct result *r, const struct result *s)
 {
-	say("  PLL %.0f MHz, counted %.1f MHz (DDR %.0f), VDD_MIF %.2f mV\n",
-	    r->pll, r->counted, r->counted * 2, r->mv);
+	if (baked)
+		say("  the kernel says %d MHz, the copy speed shows if that is real\n", r->khz / 1000);
+	else
+		say("  PLL %.0f MHz, counted %.1f MHz (DDR %.0f), VDD_MIF %.2f mV\n",
+		    r->pll, r->counted, r->counted * 2, r->mv);
 	if (s)
 		say("  read %.2f (%+.1f%%)  write %.2f (%+.1f%%)  copy %.2f GB/s (%+.1f%%)  latency %.1f ns (%+.1f%%)\n",
 		    r->rd, (r->rd / s->rd - 1) * 100, r->wr, (r->wr / s->wr - 1) * 100,
@@ -946,8 +1076,27 @@ static int bring_module(void)
 	return r;
 }
 
+/* no module here: is this a kernel with the fast step? */
+static int take_kernel(void)
+{
+	own_max = freq_get("max_freq");
+	own_min = freq_get("min_freq");
+	baked = 1;
+	int r = hold(FAST_KHZ);
+	usleep(100000);
+	long f = freq_get("cur_freq");
+	if (r || own_max <= 0 || f != FAST_KHZ) {
+		say("This kernel does not run the RAM at 1872 MHz (%ld MHz, %s).\n", f / 1000, strerror(-r));
+		return r ? r : -ENODEV;
+	}
+	gpu_full = 1;
+	return hold(OLD_KHZ);
+}
+
 static int take_over(void)
 {
+	if (baked)
+		return take_kernel();
 	int r = bring_module();
 	if (r)
 		return r;
@@ -2568,6 +2717,116 @@ static unsigned mv_arg(const char *a)
 	return (unsigned)(ceil(atof(a) * 1000 / 6250 - 1e-6) * 6250);
 }
 
+static int verdict(int e)
+{
+	if (e == 1)
+		say("  FAILED: the memory returned wrong data. Turn the phone fully off for a minute before using it.\n");
+	else if (e == 3)
+		say("  FAILED: %s\n", hop_err ? strerror(-hop_err) : "the GPU did not finish its work.");
+	else if (e == 2)
+		say("  The kernel left this speed by itself (heat or a limit), so it doesn't count.\n");
+	else
+		say("  PASSED\n");
+	return e;
+}
+
+#ifndef MINUTE
+#define MINUTE 60
+#endif
+
+static int kernel_test(int mins)
+{
+	struct result old, r;
+	int e;
+
+	say("1552 MHz\n");
+	e = measure(&old, 5, 0);
+	show(&old, NULL);
+	if (e)
+		return verdict(e);
+	cool_down(50, 60);
+	say("1872 MHz\n");
+	sync();
+	hold(FAST_KHZ);
+	e = measure(&r, 60, 0);
+	hold(OLD_KHZ);
+	show(&r, &old);
+	if (verdict(e))
+		return e;
+	cool_down(50, 60);
+	say("1872 MHz, switching to Samsung's speeds and back, %d minutes\n", mins);
+	hopping = 1;
+	hold(FAST_KHZ);
+	e = measure(&r, MINUTE * mins, 0);
+	hold(OLD_KHZ);
+	show(&r, &old);
+	return verdict(e);
+}
+
+/*
+ * Memory over sleep and idle. Runs in the background without a wake lock, so the
+ * phone does what it always does with the screen off: deep idle, screen-off music,
+ * and real sleep once the cable is out.
+ */
+static double boot_now(void)
+{
+	struct timespec t;
+	clock_gettime(CLOCK_BOOTTIME, &t);
+	return t.tv_sec + t.tv_nsec * 1e-9;
+}
+
+static int sleep_test(int mins, long khz)
+{
+	double t0, b0, slept = 0, longest = 0, told = 0;
+	int naps = 0, checks = 0, slow = 0, r = grab(KEEP_MB);
+
+	if (r)
+		return r;
+	say("%d MB filled, RAM at %ld MHz whenever the phone is awake.\n", nchunk * 32, khz / 1000);
+	r = hold(khz);
+	if (r)
+		return r;
+	t0 = now();
+	b0 = boot_now();
+	for (int pass = 0; !nwrong && boot_now() - b0 < mins * 60; pass++) {
+		cell_pat = pass & 3;
+		cell_seed++;
+		cell_run(0);
+		for (int i = 0; i < 6 && !nwrong; i++) {
+			double gap = boot_now() - now(), end = now() + 5;
+			while (now() < end) {			/* stands still while the phone sleeps */
+				usleep(250000);
+				double d = boot_now() - now() - gap;
+				if (d < 0.5)
+					continue;
+				naps++;
+				slept += d;
+				if (d > longest)
+					longest = d;
+				break;
+			}
+			usleep(300000);
+			if (freq_get("cur_freq") != khz)
+				slow++;
+			cell_run(1);
+			checks++;
+		}
+		if (boot_now() - told > 60) {
+			told = boot_now();
+			say("  %.0f s: slept %d times, %.0f s in all, %d checks, %lu wrong, %d C\n",
+			    told - b0, naps, slept, checks, nwrong, hottest());
+		}
+	}
+	say("%.0f s, slept %d times, %.0f s in all, longest %.0f s. %d checks of %d MB, not at full speed at %d of them.\n",
+	    boot_now() - b0, naps, slept, longest, checks, nchunk * 32, slow);
+	for (int i = 0; i < nbad && i < 8; i++)
+		say("  WRONG at %09llx bit %d, was %d\n", (unsigned long long)bad[i].pa, bad[i].bit, bad[i].was);
+	say(nwrong ? "  FAILED: %lu wrong words.\n" : naps ? "  PASSED (%lu wrong)\n" :
+	    "  %lu wrong, but the phone never slept. Take the cable out and turn the screen off.\n", nwrong);
+	(void)t0;
+	return nwrong ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
 	for (int i = 2; i < argc; i++) {	/* options come out of the way */
@@ -2605,6 +2864,7 @@ int main(int argc, char **argv)
 	int is_hop = !strcmp(cmd, "hop") && argc >= 3;
 	int is_rl = !strcmp(cmd, "rltest"), is_quiet = !strcmp(cmd, "quiet"), is_lines = !strcmp(cmd, "lines");
 	int is_latency = !strcmp(cmd, "latency"), is_nudge = !strcmp(cmd, "nudge"), is_vref = !strcmp(cmd, "vref"), is_cells = !strcmp(cmd, "cells") || (!strcmp(cmd, "cell") && argc >= 3), is_hunt = !strcmp(cmd, "hunt"), is_shared = !strcmp(cmd, "shared");
+	int is_kernel = !strcmp(cmd, "kernel"), is_sleep = !strcmp(cmd, "sleep");
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
@@ -2618,14 +2878,16 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && !is_vref && !is_cells && !is_hunt && !is_shared && strcmp(cmd, "unnudge")) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | cell ADDRESS [TURNS] | hunt [MINUTES] | shared [MHZ [DELAY]] | stock\n   options: ram=mV shift=7 rshift=3 (one write and one read delay for all lanes) vref2=-2 (channel 2 down two steps)\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && !is_vref && !is_cells && !is_hunt && !is_shared && !is_kernel && !is_sleep && strcmp(cmd, "unnudge") && strcmp(cmd, "report")) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | cell ADDRESS [TURNS] | hunt [MINUTES] | shared [MHZ [DELAY]] | kernel [MIN] | sleep [MIN] [MHZ] | report | stock\n   options: ram=mV shift=7 rshift=3 (one write and one read delay for all lanes) vref2=-2 (channel 2 down two steps)\n");
 		return 2;
 	}
 	if (!strcmp(cmd, "unnudge")) {
 		say(rename(TUNE_FILE ".old", TUNE_FILE) ? "Nothing to undo.\n" : "Back to the delays from before.\n");
 		return 0;
 	}
+	if (!strcmp(cmd, "report"))
+		return system("tail -n 40 " DIR_ "miflab.txt") ? 1 : 0;
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
 	time_t t = time(NULL);
 	char when[32];
@@ -2641,8 +2903,40 @@ int main(int argc, char **argv)
 	signal(SIGBUS, on_signal);
 	signal(SIGILL, on_signal);
 	signal(SIGABRT, on_signal);
+	if (is_sleep) {
+		find_cpus();
+		baked = 1;
+		own_max = freq_get("max_freq");
+		own_min = freq_get("min_freq");
+		int mins = argc > 2 && atoi(argv[2]) > 0 ? atoi(argv[2]) : 15;
+		long khz = argc > 3 && atoi(argv[3]) == 1552 ? OLD_KHZ : FAST_KHZ;
+		if (hold(khz) || (usleep(100000), freq_get("cur_freq")) != khz) {
+			say("This kernel does not run the RAM at %ld MHz.\n", khz / 1000);
+			leave();
+			return 1;
+		}
+		say("Goes on in the background for %d minutes. Take the cable out, turn the screen off.\n"
+		    "Then plug it in again and run: miflab report\n", mins);
+		fflush(stdout);
+#ifndef PROC_HOOKS
+		if (fork())
+			_exit(0);
+		setsid();
+		signal(SIGHUP, SIG_IGN);
+		signal(SIGPIPE, SIG_IGN);
+		int null = open("/dev/null", O_RDWR);
+		for (int i = 0; i < 3; i++)
+			dup2(null, i);
+#endif
+		r = sleep_test(mins, khz);
+		if (r < 0)
+			say("  Stopped: %s\n", strerror(-r));
+		leave();
+		return r ? 1 : 0;
+	}
 	put("/sys/power/wake_lock", "miflab");
 	find_cpus();
+	baked = is_kernel;
 	if (is_vref) {
 		r = bring_module();
 		if (!r)
@@ -2708,6 +3002,13 @@ int main(int argc, char **argv)
 	}
 	gpu_find();
 	r = prepare();
+	if (is_kernel) {
+		if (!r)
+			r = kernel_test(argc > 2 && atoi(argv[2]) > 0 ? atoi(argv[2]) : 5);
+		leave();
+		say("The kernel's own limits are back.\n");
+		return r ? 1 : 0;
+	}
 	if (!r && is_proof) {
 		r = proof(atoi(argv[2]), argc > 3 ? mv_arg(argv[3]) : 837500);
 	} else if (!r) {

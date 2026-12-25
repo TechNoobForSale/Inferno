@@ -181,6 +181,23 @@ static double gpu_bandwidth(int kind, double secs)
 	return g_end(parts, &r) ? -1 : bytes / (t - t0) / 1e9;
 }
 
+/* the check doesn't say which buffer it was, so: where that block is in each of them */
+static void g_where(uint32_t block)
+{
+	say("  Pages it can be:");
+	for (int i = 0; i < g_n; i++) {
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, g_buf[i]);
+		volatile char *m = glMapBufferRange(GL_SHADER_STORAGE_BUFFER, block * 16UL & ~4095UL, 4096, GL_MAP_READ_BIT);
+		if (!m)
+			continue;
+		(void)*m;
+		say(" %05llx", (unsigned long long)phys((const void *)m) >> 12);
+		glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+	}
+	glGetError();
+	say("\n");
+}
+
 /*
  * One round over all buffers. Round 0 only writes. Returns the number of wrong
  * 16-byte blocks, -1 on a GPU fault.
@@ -204,5 +221,10 @@ static int64_t gpu_test_round(unsigned round, uint64_t *bytes)
 		say("  WRONG DATA (GPU) block %x wanted %08x %08x %08x %08x got %08x %08x %08x %08x (%u blocks)\n",
 		    r.at, r.want[0], r.want[1], r.want[2], r.want[3],
 		    r.got[0], r.got[1], r.got[2], r.got[3], r.bad);
+	if (r.bad == 1 && known_error(r.at * 16ULL + 8, (uint64_t)r.want[3] << 32 | r.want[2], (uint64_t)r.got[3] << 32 | r.got[2]) &&
+	    r.want[0] == r.got[0] && r.want[1] == r.got[1]) {
+		g_where(r.at);
+		return 0;
+	}
 	return r.bad;
 }

@@ -1,6 +1,7 @@
 /* Host test for miflab.c: a fake /proc file, plus a planted wrong bit. */
 #define _GNU_SOURCE
 #define PROC_HOOKS
+#define MINUTE 10
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
@@ -12,6 +13,21 @@ static int proc_read(char *, int);
 static int proc_read_file(const char *, char *, int);
 static int load_module(void) { return 0; }
 static int keep_open(void) { return 0; }
+/* a kernel with 1872 MHz built in: three files, and a heat limit now and then */
+#include <stdlib.h>
+static long fk_max = 1552000, fk_min = 100000, fk_trips;
+static long freq_get(const char *n)
+{
+	if (!strcmp(n, "max_freq")) return fk_max;
+	if (!strcmp(n, "min_freq")) return fk_min;
+	return getenv("STOCK_KERNEL") && fk_max > 1552000 ? 1552000 : getenv("BAKED") ? (fk_max < 1872000 ? fk_max : 1872000) : 1552000;
+}
+static int freq_put(const char *n, long v)
+{
+	if (!strcmp(n, "max_freq")) { if (v < fk_min) return -EINVAL; fk_trips += v == 1872000; fk_max = v; }
+	else { if (v > fk_max) return -EINVAL; fk_min = v; }
+	return 0;
+}
 #include <stdint.h>
 static int64_t plant(unsigned, uint64_t *);
 #define TEST_ROUND plant
@@ -127,6 +143,16 @@ static int64_t plant(unsigned round, uint64_t *bytes)
 		glBindBuffer(GL_SHADER_STORAGE_BUFFER, g_buf[1]);
 		unsigned *m = glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, GBUF, GL_MAP_READ_BIT | GL_MAP_WRITE_BIT);
 		m[1234567] ^= 4;
+		glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
+	}
+	if (getenv("KNOWN") && round == 5) {
+		glBindBuffer(GL_SHADER_STORAGE_BUFFER, g_buf[0]);
+		unsigned *m = glMapBufferRange(GL_SHADER_STORAGE_BUFFER, 0, GBUF, GL_MAP_READ_BIT | GL_MAP_WRITE_BIT);
+		for (int i = 0x1f3f728 / 4; ; i += 1024)
+			if (m[i] >> 20 & 1) {
+				m[i] &= ~(1 << 20);
+				break;
+			}
 		glUnmapBuffer(GL_SHADER_STORAGE_BUFFER);
 	}
 	return gpu_test_round(round, bytes);
