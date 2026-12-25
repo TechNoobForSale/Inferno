@@ -10,6 +10,7 @@
  *   miflab sweep MHZ [MHZ ...]  how far each byte lane's signal timing can move
  *   miflab tune FROM TO [STEP]  centre every lane at each speed; try, climb and
  *                               proof use the result from then on
+ *   miflab table                does the kernel's own speed table offer that shift?
  *   miflab untune               forget it
  *   miflab stock                back to stock now
  *
@@ -1007,7 +1008,15 @@ static int run_shot(int mhz, const char *regs, struct shot *s)
 	int r;
 	snprintf(c, sizeof c, "shot %d %d %d%s", mhz, SWEEP_UV, sweep_passes, regs);
 	memset(s, 0, sizeof *s);
-	r = proc_write(c);
+	/* eight busy cores heat the phone, and then the kernel slows the RAM */
+	if (hottest() >= HOT)
+		cool_down(COOL, 180);
+	for (int i = 0; (r = proc_write(c)) == -EAGAIN && i < 60; i++) {
+		if (!i)
+			say(" [the kernel lowered the RAM to %ld MHz at heat level %d, %d C, waiting]",
+			    get_num(DEVFREQ "cur_freq") / 1000, ram_level(), hottest());
+		sleep(3);
+	}
 	if (r)
 		return r;
 	r = proc_read_file("/proc/inferno_shot", t, sizeof t);
@@ -1227,11 +1236,20 @@ static int tune(int from, int to, int step)
 	r = run_shot(1552, "", &s);
 	if (r)
 		return r;
-	for (int c = 0; c < 4; c++)
-		cur.off[1][c][0] = cur.off[1][c][1] = 3;	/* measured: both speeds need it */
+	for (int c = 0; c < 8; c++)
+		cur.off[1][c / 2][c % 2] = 3;	/* measured: all speeds need it */
+	load_tune();		/* keeps what is known about lower speeds */
 	f = fopen(TUNE_FILE, "w");
 	if (!f)
 		return -errno;
+	for (int i = 0; i < ntuned && tuned[i].mhz < from; i++) {
+		fprintf(f, "%d", tuned[i].mhz);
+		for (int k = 0; k < 16; k++)
+			fprintf(f, " %d", tuned[i].off[k / 8][k / 2 % 4][k % 2]);
+		fprintf(f, "\n");
+		cur = tuned[i];
+		last = cur.mhz;
+	}
 	say("Per lane: delay / room on each side in steps. Channels 0 to 3, two lanes each.\n");
 	for (int mhz = from; mhz <= to; mhz += step) {
 		static const int tries[] = { 0, 2, -2, 4, -4 };
@@ -1265,7 +1283,7 @@ static int tune(int from, int to, int step)
 		bad = tune_clean(&plain, 0, NULL, 5);
 		if (bad < 0)
 			return bad;
-		say("  (untuned: %s)\n", bad ? "wrong data" : "clean");
+		say("  clean when centred (with the delays from start-up: %s)\n", bad ? "wrong data" : "clean");
 		fprintf(f, "%d", mhz);
 		for (int k = 0; k < 2; k++) {
 			say(k ? "    read " : "    write");
@@ -1289,8 +1307,17 @@ static int tune(int from, int to, int step)
 		}
 	}
 	fclose(f);
+	return 0;
+}
 
-	/* The kernel's speed table has one offset per speed. Does it do the same job? */
+/* The kernel's speed table has one offset per speed. Does it do the same job? */
+static int kernel_table(void)
+{
+	struct shot s;
+	int r = run_shot(1552, "", &s), room[2][4][2][2];
+
+	if (r)
+		return r;
 	struct tune none = { .mhz = 1808 };
 	char more[128];
 	for (int d = 1; d <= 5; d++) {
@@ -1355,7 +1382,7 @@ int main(int argc, char **argv)
 	const char *cmd = argc > 1 ? argv[1] : "";
 	int is_try = !strcmp(cmd, "try") && argc >= 3, is_climb = !strcmp(cmd, "climb") && argc >= 4;
 	int is_proof = !strcmp(cmd, "proof") && argc >= 3, is_sweep = !strcmp(cmd, "sweep") && argc >= 3;
-	int is_tune = !strcmp(cmd, "tune") && argc >= 4;
+	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
 	struct result stock;
 	int r;
 
@@ -1368,8 +1395,8 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | untune | stock\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | untune | stock\n");
 		return 2;
 	}
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
@@ -1388,11 +1415,11 @@ int main(int argc, char **argv)
 	signal(SIGABRT, on_signal);
 	put("/sys/power/wake_lock", "miflab");
 	find_cpus();
-	if (is_sweep || is_tune) {
+	if (is_sweep || is_tune || is_table) {
 		say("Turn the screen off with the power button and leave the phone alone for some minutes.\n");
 		r = take_over();
 		if (!r && !(r = wait_dark()))
-			r = is_tune ? tune(atoi(argv[2]) > 1552 ? atoi(argv[2]) : 1568, atoi(argv[3]),
+			r = is_table ? kernel_table() : is_tune ? tune(atoi(argv[2]) > 1552 ? atoi(argv[2]) : 1568, atoi(argv[3]),
 					   argc > 4 && atoi(argv[4]) >= 4 ? atoi(argv[4]) : 32) :
 				      sweep(argc - 2, argv + 2);
 		if (r)
