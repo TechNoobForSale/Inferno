@@ -20,6 +20,7 @@
  *   miflab cells [ROUNDS]       weak RAM cells: stock speed, Samsung's and normal refresh
  *   miflab cell ADDRESS         only that one, busy memory around it, both refresh rates in turns
  *   miflab hunt [MINUTES]       is a stock error always at the same address?
+ *   miflab shared [MHZ [N]]    one write delay for all lanes (screen off), then option shift=N
  *   miflab hop MHZ [mV] [MIN]   speed switching: from the step to Samsung's lower speeds
  *                               and back all the time, with the error test running
  *   miflab rltest [N]           why read latency 36 fails at 1552 MHz, from variant N on
@@ -876,6 +877,7 @@ static int set_levers(int rl, unsigned ram)
 }
 
 static int opt_vref[4];
+static int opt_shift;	/* 0 = the tuned delays */
 
 /* the RAM chips' write reference, "mr14=CS0/CS1 ..." per channel */
 static int read_vref(unsigned v[8])
@@ -971,6 +973,17 @@ static int take_over(void)
 	r = set_vref();
 	if (r)
 		return r;
+	if (opt_shift) {
+		char c[32];
+		snprintf(c, sizeof c, "shift %u", opt_shift);
+		r = proc_write(c);
+		if (r) {
+			say("The shared write delay %d was refused (%s).\n", opt_shift, strerror(-r));
+			return r;
+		}
+		ntuned = 0;
+		say("Write delay %+d for all lanes, tuned delays not used.\n", opt_shift);
+	}
 	if (opt_rl != 32 || opt_ram) {
 		r = set_levers(opt_rl, opt_ram);
 		if (r) {
@@ -2168,6 +2181,76 @@ static int latency(int n, char **arg)
 }
 
 /* The kernel's speed table has one offset per speed. Does it do the same job? */
+/*
+ * One write delay for all lanes, from a field the kernel's own speed table
+ * already has: nobody needs tuned delays or new code then. First at a speed
+ * that has room without any delay, one step at a time and only up to the first
+ * wrong word, in case the field does something else. Then at the real speed.
+ */
+static int shared_clean(int mhz, int d, int tests)
+{
+	struct tune none = { .mhz = mhz };
+	char more[128];
+	int n = 0, bad = 0;
+	struct shot s;
+	for (int c = 0; c < 4; c++)
+		n += snprintf(more + n, sizeof more - n, " c%d.b8:ff:%x", c, d);
+	for (int i = 0; i < tests && !bad; i++) {
+		int r = tune_shot(&none, 0, -1, 0, 0, more, &s);
+		if (r)
+			return r;
+		bad = s.lane[0] || s.lane[1];
+	}
+	return bad;
+}
+
+static int shared(int mhz, int want)
+{
+	int r, lo = want, hi = want;
+
+	if (mhz < 1744 || mhz > 1904 || mhz % 4 || want < 1 || want > 12) {
+		say("1744 to 1904 MHz in steps of 4, delay 1 to 12.\n");
+		return -EINVAL;
+	}
+	say("One write delay for all lanes, %.1f mV\n1744 MHz:", shot_uv / 1000.0);
+	for (int d = 1; d <= want; d++) {
+		say(" %d", d);
+		r = shared_clean(1744, d, 3);
+		if (r < 0)
+			return r;
+		if (r) {
+			say(" wrong data. This field does something else, so it can't be used.\n");
+			return 0;
+		}
+	}
+	say(" all clean\n%d MHz: %d", mhz, want);
+	r = shared_clean(mhz, want, 20);
+	if (r < 0)
+		return r;
+	if (r) {
+		say(" wrong data. This field doesn't do the job.\n");
+		return 0;
+	}
+	say(" clean in 20 tests");
+	for (int side = -1; side <= 1; side += 2)
+		for (int d = want + side; d >= 1 && abs(d - want) <= 3; d += side) {
+			say(", %d", d);
+			r = shared_clean(mhz, d, 5);
+			if (r < 0)
+				return r;
+			if (r) {
+				say(" wrong");
+				break;
+			}
+			if (d < lo)
+				lo = d;
+			if (d > hi)
+				hi = d;
+		}
+	say("\n  %d to %d are clean.\n", lo, hi);
+	return 0;
+}
+
 static int kernel_table(void)
 {
 	struct shot s;
@@ -2500,6 +2583,8 @@ int main(int argc, char **argv)
 			opt_rl = 36;
 		else if (sscanf(argv[i], "vref%1d=%d", &(int){ 0 }, &(int){ 0 }) == 2 && argv[i][4] < '4')
 			opt_vref[argv[i][4] - '0'] = atoi(eq + 1);
+		else if (!strncmp(argv[i], "shift=", 6))
+			opt_shift = atoi(eq + 1);
 		else if (!strncmp(argv[i], "ram=", 4))
 			opt_ram = uv;
 		else if (!strncmp(argv[i], "mv=", 3))
@@ -2521,7 +2606,7 @@ int main(int argc, char **argv)
 	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
 	int is_hop = !strcmp(cmd, "hop") && argc >= 3;
 	int is_rl = !strcmp(cmd, "rltest"), is_quiet = !strcmp(cmd, "quiet"), is_lines = !strcmp(cmd, "lines");
-	int is_latency = !strcmp(cmd, "latency"), is_nudge = !strcmp(cmd, "nudge"), is_vref = !strcmp(cmd, "vref"), is_cells = !strcmp(cmd, "cells") || (!strcmp(cmd, "cell") && argc >= 3), is_hunt = !strcmp(cmd, "hunt");
+	int is_latency = !strcmp(cmd, "latency"), is_nudge = !strcmp(cmd, "nudge"), is_vref = !strcmp(cmd, "vref"), is_cells = !strcmp(cmd, "cells") || (!strcmp(cmd, "cell") && argc >= 3), is_hunt = !strcmp(cmd, "hunt"), is_shared = !strcmp(cmd, "shared");
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
@@ -2535,8 +2620,8 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && !is_vref && !is_cells && !is_hunt && strcmp(cmd, "unnudge")) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | cell ADDRESS [TURNS] | hunt [MINUTES] | stock\n   options: ram=mV vref2=-2 (channel 2 down two steps)\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && !is_vref && !is_cells && !is_hunt && !is_shared && strcmp(cmd, "unnudge")) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | cell ADDRESS [TURNS] | hunt [MINUTES] | shared [MHZ [DELAY]] | stock\n   options: ram=mV shift=7 (one write delay for all lanes) vref2=-2 (channel 2 down two steps)\n");
 		return 2;
 	}
 	if (!strcmp(cmd, "unnudge")) {
@@ -2582,11 +2667,12 @@ int main(int argc, char **argv)
 		(void)!system("input keyevent 224 >/dev/null 2>&1");
 		return r ? 1 : 0;
 	}
-	if (is_sweep || is_tune || is_table || is_levers || is_rl || is_lines || is_latency) {
+	if (is_sweep || is_tune || is_table || is_levers || is_rl || is_lines || is_latency || is_shared) {
 		say("Turn the screen off with the power button and leave the phone alone for some minutes.\n");
 		r = take_over();
 		if (!r && !(r = wait_dark()))
-			r = is_latency ? latency(argc - 2, argv + 2) : is_lines ? lines(argc > 2 ? atoi(argv[2]) : 1920) : is_rl ? rltest(argc > 2 ? atoi(argv[2]) : 0) : is_levers ? levers(atoi(argv[2]), atoi(argv[3])) :
+			r = is_shared ? shared(argc > 2 ? atoi(argv[2]) : 1872, argc > 3 ? atoi(argv[3]) : 7) :
+			    is_latency ? latency(argc - 2, argv + 2) : is_lines ? lines(argc > 2 ? atoi(argv[2]) : 1920) : is_rl ? rltest(argc > 2 ? atoi(argv[2]) : 0) : is_levers ? levers(atoi(argv[2]), atoi(argv[3])) :
 			    is_table ? kernel_table() : is_tune ? tune(atoi(argv[2]) > 1552 ? atoi(argv[2]) : 1568, atoi(argv[3]),
 					   argc > 4 && atoi(argv[4]) >= 4 ? atoi(argv[4]) : 32) :
 				      sweep(argc - 2, argv + 2);

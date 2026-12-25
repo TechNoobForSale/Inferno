@@ -475,6 +475,10 @@ for f in (1552, 1936):
     assert shot('shot %d 900000 2' % f) == 0 and 'err=0 warm=0 lane0=0' in shown()
     assert S['hist'][0][0] == f and [x[2] & 63 for x in S['hist'][0][2]] == [36] * 4 and rl() == stock_rl
 assert write('rl 32') == 0
+# one shared write delay through the table's field: there while the test runs, gone after it
+S['hist'] = []; assert shot('shot 1744 900000 1 c0.b8:ff:7 c1.b8:ff:7 c2.b8:ff:7 c3.b8:ff:7') == 0
+F = [h for h in S['hist'] if h[0] == 1744]; assert F and all(v & 0xff == 7 for h in F for k, v in h[3].items() if k & 0xff0ff == 0x200b8), F
+assert all(regs[0x108200b8 + i * 0x100000] & 0xff == 0 for i in range(4)) and S['now'][0] == 1552
 S['mr2'] = 0; assert shot('shot 1552 900000 2 d2:4732bbe4 d11:2008b8 p5:2400b0') == 0 and S['hist'][0][2][0][2] == 0x4732bbe4 and rl() == stock_rl
 S['late'] = 1; assert shot('shot 1552 900000 1 d2:4732bbe4') == 0; t = shown(); print(t); S['late'] = 0
 assert int(re.search(r'late=(\d+),0 early=0,0', t)[1]) > 20
