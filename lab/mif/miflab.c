@@ -19,6 +19,7 @@
  *   miflab vref                 the RAM chips' write reference; option vref2=-2 moves channel 2
  *   miflab cells [ROUNDS]       weak RAM cells: stock speed, Samsung's and normal refresh
  *   miflab cell ADDRESS         only that one, busy memory around it, both refresh rates in turns
+ *   miflab hunt [MINUTES]       is a stock error always at the same address?
  *   miflab hop MHZ [mV] [MIN]   speed switching: from the step to Samsung's lower speeds
  *                               and back all the time, with the error test running
  *   miflab rltest [N]           why read latency 36 fails at 1552 MHz, from variant N on
@@ -54,6 +55,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -999,6 +1001,9 @@ static int nchunk, cell_job, cell_pat, cell_seed, cell_part;
 static struct { uint64_t pa; int bit, was, n[2]; } bad[MAXBAD];
 static int nbad;
 static unsigned long nwrong;
+static int hunting;		/* round number, and since when */
+static double hunt_from;
+#define HITS	DIR_ "miflab.hits"
 static pthread_mutex_t bad_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static long free_mb(void)
@@ -1039,6 +1044,18 @@ static void cell_wrong(uint64_t *p, uint64_t want, uint64_t got)
 	uint64_t pa = phys(p);
 	pthread_mutex_lock(&bad_lock);
 	nwrong++;
+	if (hunting) {
+		char l[160];
+		int f = open(HITS, O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
+		snprintf(l, sizeof l, "%09llx (page+%03llx) wanted %016llx got %016llx\n", (unsigned long long)pa,
+			 (unsigned long long)pa & 0xfff, (unsigned long long)want, (unsigned long long)got);
+		say("  HIT in round %d, %.1f s after filling: %s", hunting, now() - hunt_from, l);
+		if (f >= 0) {
+			(void)!write(f, l, strlen(l));
+			close(f);
+		}
+		*p = want;
+	}
 	for (int b = 0; b < 64; b++) {
 		int i;
 		if (!((want ^ got) >> b & 1))
@@ -1282,6 +1299,89 @@ static int one_cell(uint64_t pa, int turns)
 		say("%d of them read right the second time, so the cell still had its charge.\n", back);
 	if (slow < turns)
 		say("Samsung's refresh was really slower in %d of %d turns, the phone was too warm in the others.\n", slow, turns);
+	return 0;
+}
+
+/*
+ * Same place each time, or only the same place within a page? A bad cell stays
+ * where it is, a stray write by software moves with the memory. Every round is
+ * a new process with new memory and the module loaded again, like a new run:
+ * in even rounds the memory is already watched while that happens.
+ */
+static int hunt_round(int round)
+{
+	int r = 0;
+	hunting = round;
+	cell_pat = round >> 1 & 1 ? 2 : 0;
+	cell_seed = round;
+	cap_cpu();
+	if (round & 1)
+		r = take_over();
+	if (!r)
+		r = grab(KEEP_MB);
+	if (!r) {
+		cell_run(0);
+		hunt_from = now();
+	}
+	if (!r && !(round & 1))
+		r = take_over();
+	if (!r)
+		r = proc_write("refresh 0");
+	for (int i = 0; !r && i < 8; i++) {
+		cell_wait(1.2);
+#ifdef PROC_HOOKS
+		if (getenv("WEAK") && i == 1 && round % 3 == 1)
+			((unsigned char *)chunk[round % 5])[0x51872a] &= ~0x10;
+#endif
+		cell_run(1);
+	}
+	if (r)
+		say("  Stopped: %s\n", strerror(-r));
+	leave();
+	return r ? 100 : nwrong > 99 ? 99 : nwrong;
+}
+
+static int hunt(int minutes)
+{
+	int hits = 0, n = 0, st;
+	double end = now() + minutes * 60;
+
+	unlink(HITS);
+	say("Hunting for about %d minutes, a new start every 15 s, until 4 errors are caught\n", minutes);
+	while (now() < end && hits < 4) {
+		n++;
+		fflush(NULL);
+		pid_t p = fork();
+		if (!p)
+			_exit(hunt_round(n));
+		if (p < 0 || waitpid(p, &st, 0) != p)
+			return -errno;
+		if (!WIFEXITED(st) || WEXITSTATUS(st) == 100)
+			return -EIO;
+		hits += WEXITSTATUS(st);
+		if (n % 4 == 0)
+			say("  %d rounds, %d errors\n", n, hits);
+	}
+	say("%d errors in %d rounds\n", hits, n);
+	FILE *f = fopen(HITS, "r");
+	char l[200];
+	unsigned long long a, first = 0;
+	int same = 0, other = 0;
+	while (f && fgets(l, sizeof l, f)) {
+		if (sscanf(l, "%llx", &a) != 1)
+			continue;
+		if (!first)
+			first = a;
+		else if (a == first)
+			same++;
+		else
+			other++;
+	}
+	if (f)
+		fclose(f);
+	if (same + other)
+		say(other ? "The address CHANGES: %d of %d are somewhere else.\n" : "The address stays the same (%d of %d elsewhere).\n",
+		    other, same + other);
 	return 0;
 }
 
@@ -2421,7 +2521,7 @@ int main(int argc, char **argv)
 	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
 	int is_hop = !strcmp(cmd, "hop") && argc >= 3;
 	int is_rl = !strcmp(cmd, "rltest"), is_quiet = !strcmp(cmd, "quiet"), is_lines = !strcmp(cmd, "lines");
-	int is_latency = !strcmp(cmd, "latency"), is_nudge = !strcmp(cmd, "nudge"), is_vref = !strcmp(cmd, "vref"), is_cells = !strcmp(cmd, "cells") || (!strcmp(cmd, "cell") && argc >= 3);
+	int is_latency = !strcmp(cmd, "latency"), is_nudge = !strcmp(cmd, "nudge"), is_vref = !strcmp(cmd, "vref"), is_cells = !strcmp(cmd, "cells") || (!strcmp(cmd, "cell") && argc >= 3), is_hunt = !strcmp(cmd, "hunt");
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
@@ -2435,8 +2535,8 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && !is_vref && !is_cells && strcmp(cmd, "unnudge")) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | cell ADDRESS [TURNS] | stock\n   options: ram=mV vref2=-2 (channel 2 down two steps)\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && !is_vref && !is_cells && !is_hunt && strcmp(cmd, "unnudge")) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | cell ADDRESS [TURNS] | hunt [MINUTES] | stock\n   options: ram=mV vref2=-2 (channel 2 down two steps)\n");
 		return 2;
 	}
 	if (!strcmp(cmd, "unnudge")) {
@@ -2501,7 +2601,15 @@ int main(int argc, char **argv)
 		return r ? 1 : 0;
 	}
 	load_tune();
-	cap_cpu();
+	if (!is_hunt)
+		cap_cpu();
+	if (is_hunt) {
+		r = hunt(argc > 2 && atoi(argv[2]) > 0 ? atoi(argv[2]) : 6);
+		if (r)
+			say("  Stopped: %s\n", strerror(-r));
+		say("Back at stock.\n");
+		return r ? 1 : 0;
+	}
 	if (is_cells) {
 		r = take_over();
 		if (!r && !strcmp(cmd, "cell"))
