@@ -18,7 +18,7 @@
  *   miflab nudge w2b+1 ...     move saved delays: write or read, channel, lane, steps; unnudge
  *   miflab vref                 the RAM chips' write reference; option vref2=-2 moves channel 2
  *   miflab cells [ROUNDS]       weak RAM cells: stock speed, Samsung's and normal refresh
- *   miflab cell ADDRESS         only that one, both refresh rates in turns
+ *   miflab cell ADDRESS         only that one, busy memory around it, both refresh rates in turns
  *   miflab hop MHZ [mV] [MIN]   speed switching: from the step to Samsung's lower speeds
  *                               and back all the time, with the error test running
  *   miflab rltest [N]           why read latency 36 fails at 1552 MHz, from variant N on
@@ -1154,7 +1154,11 @@ static int grab(long keep)
 	return 0;
 }
 
-/* our own mapping of one physical page, everything else is given back */
+/* our own mapping of one physical page, and of the pages around it */
+#define NEAR	(16UL << 20)
+static uint64_t *near_page[2 * NEAR / 4096];
+static int nnear;
+
 static char *find_page(uint64_t pa)
 {
 	static uint64_t e[CHUNK / 4096];
@@ -1162,30 +1166,73 @@ static char *find_page(uint64_t pa)
 	int f = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
 	if (f < 0)
 		return NULL;
+	nnear = 0;
 	for (int c = 0; c < nchunk; c++) {
+		int keep = 0;
 		if (pread(f, e, sizeof e, (uintptr_t)chunk[c] / 4096 * 8) != sizeof e)
-			continue;
-		for (unsigned i = 0; i < CHUNK / 4096; i++)
-			if (e[i] >> 63 && (e[i] & ((1ULL << 55) - 1)) == pa / 4096)
-				hit = (char *)chunk[c] + i * 4096UL;
+			memset(e, 0, sizeof e);
+		for (unsigned i = 0; i < CHUNK / 4096; i++) {
+			uint64_t at = (e[i] & ((1ULL << 55) - 1)) * 4096;
+			char *p = (char *)chunk[c] + i * 4096UL;
+			if (!(e[i] >> 63) || at + NEAR <= pa || at >= pa + NEAR)
+				continue;
+			keep = 1;
+			if (at == (pa & ~4095ULL))
+				hit = p;
+			else if (nnear < (int)(sizeof near_page / sizeof *near_page))
+				near_page[nnear++] = (uint64_t *)p;
+		}
+		if (!keep) {
+			munmap(chunk[c], CHUNK);
+			chunk[c] = NULL;
+		}
 	}
 	close(f);
-	for (int c = 0; c < nchunk; c++)
-		if (hit < (char *)chunk[c] || hit >= (char *)chunk[c] + CHUNK)
-			munmap(chunk[c], CHUNK);
+	if (!hit)
+		for (int c = 0; c < nchunk; c++)
+			if (chunk[c])
+				munmap(chunk[c], CHUNK);
 	nchunk = 0;
 	return hit;
 }
 
+static volatile int near_stop;
+
+/* turns every bit in the pages around over and over: reads and writes */
+static void *near_thread(void *arg)
+{
+	int t = (intptr_t)arg;
+	pin(t);
+	while (!near_stop)
+		for (int i = t; i < nnear && !near_stop; i += 4)
+			for (int k = 0; k < 512; k++)
+				near_page[i][k] = ~near_page[i][k];
+	return NULL;
+}
+
+/* the memory around the cell is busy for some seconds, the cell's page isn't touched */
+static void near_busy(double secs)
+{
+	pthread_t t[4];
+	near_stop = 0;
+	for (int i = 0; i < 4; i++)
+		pthread_create(&t[i], NULL, near_thread, (void *)(intptr_t)i);
+	usleep(secs * 1e6);
+	near_stop = 1;
+	for (int i = 0; i < 4; i++)
+		pthread_join(t[i], NULL);
+}
+
 /*
- * One known weak cell, for as long as it takes to count: 30 s with the kernel's
- * refresh and 30 s with the normal one, in turns, so warming up hits both alike.
+ * One known weak cell with busy memory around it, for as long as it takes to
+ * count: 30 s with the kernel's refresh and 30 s with the normal one, in turns,
+ * so warming up hits both alike.
  */
 static int one_cell(uint64_t pa, int turns)
 {
 	char *page = NULL;
-	int n[2] = { 0 }, secs[2] = { 0 }, cool = 1;
-	unsigned rate[2] = { 0 };
+	int n[2] = { 0 }, back = 0, slow = 0;
+	unsigned rate;
 
 	for (int i = 0; i < 4 && !page; i++) {
 		int r = grab(500);
@@ -1197,39 +1244,44 @@ static int one_cell(uint64_t pa, int turns)
 		say("Android is using that page right now. Run it again.\n");
 		return -EAGAIN;
 	}
-	say("Watching the cell at %09llx, half a minute each way, %d times\n", (unsigned long long)pa, turns);
+	say("Watching the cell at %09llx, %d MB around it kept busy, half a minute each way, %d times\n",
+	    (unsigned long long)pa, nnear / 256, turns);
 	for (int t = 0; t < 2 * turns; t++) {
-		int m = t & 1, bad_now = 0, r = proc_write(m ? "refresh 1" : "refresh 0");
+		int m = t & 1, lost = 0, r = proc_write(m ? "refresh 1" : "refresh 0");
 		if (r)
 			return r;
 		usleep(300000);
-		int h = heat_now(&rate[m]);
-		if (!m && rate[0] != 0x1800ba && rate[0] != 0x300174)
-			cool = 0;
+		int h = heat_now(&rate);
+		slow += !m && (rate == 0x1800ba || rate == 0x300174);
 		for (int i = 0; i < 15; i++) {
 			memset(page, 0xff, 4096);
-			cell_wait(2);		/* also pushes the page out of the caches */
+			near_busy(2);
 #ifdef PROC_HOOKS
 			cell_plant(page, m);
 #endif
-			for (int k = 0; k < 4096; k++)
-				if ((unsigned char)page[k] != 0xff) {
-					if (phys(page) != (pa & ~4095ULL)) {
-						say("The kernel moved the page away. Run it again.\n");
-						return -EAGAIN;
-					}
-					if (k != (int)(pa & 4095))
-						say("  another one in this page: +%03x reads %02x\n", k, (unsigned char)page[k]);
-					bad_now++;
+			for (int k = 0; k < 4096; k++) {
+				unsigned char got = page[k];
+				if (got == 0xff)
+					continue;
+				if (phys(page) != (pa & ~4095ULL)) {
+					say("The kernel moved the page away. Run it again.\n");
+					return -EAGAIN;
 				}
+				if (k != (int)(pa & 4095))
+					say("  another one in this page: +%03x reads %02x\n", k, got);
+				lost++;
+				near_busy(0.05);	/* out of the caches, then look again */
+				back += ((volatile unsigned char *)page)[k] == 0xff;
+			}
 		}
-		n[m] += bad_now;
-		secs[m] += 30;
-		say("  %-17s heat level %d, refresh %s: %d lost\n", m ? "normal," : "Samsung's,", h, refresh_name(rate[m]), bad_now);
+		n[m] += lost;
+		say("  %-10s heat level %d, refresh %s: %d lost\n", m ? "normal," : "Samsung's,", h, refresh_name(rate), lost);
 	}
-	say("Samsung's refresh: %d lost in %d s. Normal refresh: %d lost in %d s.\n", n[0], secs[0], n[1], secs[1]);
-	if (!cool)
-		say("The phone was too warm part of the time: Samsung's refresh was normal then too.\n");
+	say("Samsung's refresh: %d lost in %d s. Normal refresh: %d lost in %d s.\n", n[0], turns * 30, n[1], turns * 30);
+	if (back)
+		say("%d of them read right the second time, so the cell still had its charge.\n", back);
+	if (slow < turns)
+		say("Samsung's refresh was really slower in %d of %d turns, the phone was too warm in the others.\n", slow, turns);
 	return 0;
 }
 
