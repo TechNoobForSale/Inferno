@@ -27,10 +27,10 @@
  *   miflab levers FROM TO       what moves the limit: read latency, the RAM's own
  *                               voltage or the controller's? Android is stopped
  *                               during every test, so wrong data harms nothing
- *   miflab kernel [MIN]         for a kernel with 1872 MHz built in, without the module: 1552
- *                               against 1872, then switching through the kernel's own limits
+ *   miflab kernel [MIN]         for a kernel with a faster step built in, without the module: 1552
+ *                               against that step, then switching through the kernel's own limits
  *   miflab game [MIN] [MHZ]     the same kernel under the load of a 3D game: CPU and GPU at full
- *                               speed, pointers, sudden pauses. Gets hot. 1552 first, then 1872
+ *                               speed, pointers, sudden pauses. Gets hot. 1552 first, then the fast step
  *   miflab sleep [MIN] [MHZ]    the same kernel: fills memory, goes on in the background and
  *                               checks it after every sleep; miflab report shows the result
  *   miflab stock                back to stock now
@@ -173,8 +173,8 @@ static int freq_put(const char *name, long khz)
  * A kernel with the fast step built in needs no module. The speed is then set
  * with the kernel's own limits, so its own switching code is what gets tested.
  */
-#define FAST_KHZ 1872000
-#define OLD_KHZ	 1552000
+#define OLD_KHZ	1552000
+static long fast_khz;		/* the kernel's fastest step, first line of its voltage table */
 static int baked;
 static long hold_khz = OLD_KHZ, own_max, own_min;
 
@@ -1080,19 +1080,50 @@ static int bring_module(void)
 	return r;
 }
 
+/* what the memory controller really gets, in uV: the first finished kernel gave it 1000 mV instead of 900 */
+static long vdd_mif(void)
+{
+	for (int i = 0; i < 100; i++) {
+		char p[80], b[32] = "";
+		snprintf(p, sizeof p, "/sys/class/regulator/regulator.%d/name", i);
+		FILE *f = fopen(p, "r");
+		if (!f)
+			continue;
+		int ok = fscanf(f, "%31s", b) == 1 && !strcmp(b, "vdd_mif");
+		fclose(f);
+		if (ok) {
+			snprintf(p, sizeof p, "/sys/class/regulator/regulator.%d/microvolts", i);
+			return get_num(p);
+		}
+	}
+	return -1;
+}
+
 /* no module here: is this a kernel with the fast step? */
+static int find_fast(void)
+{
+	fast_khz = freq_get("volt_table");
+	if (fast_khz > OLD_KHZ)
+		return 0;
+	say("This kernel has no RAM speed above 1552 MHz.\n");
+	return -ENODEV;
+}
+
 static int take_kernel(void)
 {
+	if (find_fast())
+		return -ENODEV;
 	own_max = freq_get("max_freq");
 	own_min = freq_get("min_freq");
 	baked = 1;
-	int r = hold(FAST_KHZ);
+	int r = hold(fast_khz);
 	usleep(100000);
 	long f = freq_get("cur_freq");
-	if (r || own_max <= 0 || f != FAST_KHZ) {
-		say("This kernel does not run the RAM at 1872 MHz (%ld MHz, %s).\n", f / 1000, strerror(-r));
+	if (r || own_max <= 0 || f != fast_khz) {
+		say("This kernel does not run the RAM at %ld MHz (%ld MHz, %s).\n", fast_khz / 1000, f / 1000, strerror(-r));
 		return r ? r : -ENODEV;
 	}
+	say("%ld MHz gets %.2f mV\n", f / 1000, vdd_mif() / 1000.0);
 	gpu_full = 1;
 	return hold(OLD_KHZ);
 }
@@ -2753,18 +2784,18 @@ static int kernel_test(int mins)
 	if (e)
 		return verdict(e);
 	cool_down(50, 60);
-	say("1872 MHz\n");
+	say("%ld MHz\n", fast_khz / 1000);
 	sync();
-	hold(FAST_KHZ);
+	hold(fast_khz);
 	e = measure(&r, 60, 0);
 	hold(OLD_KHZ);
 	show(&r, &old);
 	if (verdict(e))
 		return e;
 	cool_down(50, 60);
-	say("1872 MHz, switching to Samsung's speeds and back, %d minutes\n", mins);
+	say("%ld MHz, switching to Samsung's speeds and back, %d minutes\n", fast_khz / 1000, mins);
 	hopping = 1;
-	hold(FAST_KHZ);
+	hold(fast_khz);
 	e = measure(&r, MINUTE * mins, 0);
 	hold(OLD_KHZ);
 	show(&r, &old);
@@ -3015,7 +3046,7 @@ static int game_test(int mins, long only)
 {
 	int r = 0;
 
-	if (only != FAST_KHZ) {
+	if (only != fast_khz) {
 		say("%d MHz, full CPU and GPU load\n", OLD_KHZ / 1000);
 		r = game(only ? MINUTE * mins : MINUTE, OLD_KHZ);
 		if (r)
@@ -3023,8 +3054,8 @@ static int game_test(int mins, long only)
 		cool_down(50, 90);
 	}
 	if (!r && only != OLD_KHZ) {
-		say("%d MHz, full CPU and GPU load\n", FAST_KHZ / 1000);
-		r = game(MINUTE * mins, FAST_KHZ);
+		say("%ld MHz, full CPU and GPU load\n", fast_khz / 1000);
+		r = game(MINUTE * mins, fast_khz);
 	}
 	return r;
 }
@@ -3209,7 +3240,9 @@ int main(int argc, char **argv)
 		own_max = freq_get("max_freq");
 		own_min = freq_get("min_freq");
 		int mins = argc > 2 && atoi(argv[2]) > 0 ? atoi(argv[2]) : 15;
-		long khz = argc > 3 && atoi(argv[3]) == 1552 ? OLD_KHZ : FAST_KHZ;
+		if (find_fast())
+			return 1;
+		long khz = argc > 3 && atoi(argv[3]) == 1552 ? OLD_KHZ : fast_khz;
 		if (hold(khz) || (usleep(100000), freq_get("cur_freq")) != khz) {
 			say("This kernel does not run the RAM at %ld MHz.\n", khz / 1000);
 			leave();

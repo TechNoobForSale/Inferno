@@ -80,9 +80,9 @@ at 1856 MHz. A kernel with this overclock has to change them at the same place.
 
 For the finished kernel, without the module:
 
-- `miflab kernel [MIN]`: 1552 against 1872 MHz, then switching through the kernel's own limits.
+- `miflab kernel [MIN]`: 1552 MHz against the kernel's fast step, with its real voltage, then switching through the kernel's own limits.
 - `miflab game [MIN] [MHZ]`: the load of a 3D game, which the steady tests don't make: CPU and GPU at full speed together,
-  pointers followed and proven one by one, sudden pauses. 1552 MHz for a minute first, then 1872. It gets hot: it rests from
+  pointers followed and proven one by one, sudden pauses. 1552 MHz for a minute first, then the fast step. It gets hot: it rests from
   85 °C and goes on at 68 °C. It also tells a CPU error (wrong arithmetic) from a RAM error.
 - `miflab sleep [MIN] [MHZ]`: fills memory, goes on in the background and checks it after every sleep. Wrong bits at one single
   address point to a bad RAM cell, not to the speed.

@@ -15,16 +15,18 @@ static int load_module(void) { return 0; }
 static int keep_open(void) { return 0; }
 /* a kernel with 1872 MHz built in: three files, and a heat limit now and then */
 #include <stdlib.h>
+#define FK_FAST 1856000
 static long fk_max = 1552000, fk_min = 100000, fk_trips;
 static long freq_get(const char *n)
 {
 	if (!strcmp(n, "max_freq")) return fk_max;
 	if (!strcmp(n, "min_freq")) return fk_min;
-	return getenv("STOCK_KERNEL") && fk_max > 1552000 ? 1552000 : getenv("BAKED") ? (fk_max < 1872000 ? fk_max : 1872000) : 1552000;
+	if (!strcmp(n, "volt_table")) return getenv("NO_STEP") ? 1552000 : FK_FAST;
+	return getenv("STOCK_KERNEL") && fk_max > 1552000 ? 1552000 : getenv("BAKED") ? (fk_max < FK_FAST ? fk_max : FK_FAST) : 1552000;
 }
 static int freq_put(const char *n, long v)
 {
-	if (!strcmp(n, "max_freq")) { if (v < fk_min) return -EINVAL; fk_trips += v == 1872000; fk_max = v; }
+	if (!strcmp(n, "max_freq")) { if (v < fk_min) return -EINVAL; fk_trips += v == FK_FAST; fk_max = v; }
 	else { if (v > fk_max) return -EINVAL; fk_min = v; }
 	return 0;
 }
