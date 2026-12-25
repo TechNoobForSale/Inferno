@@ -2,14 +2,17 @@
 # Puts a baked Image into the AnyKernel3 zip of the lab kernel (device tree, tools and installer stay).
 # --autostart adds the start script that allows 1872 MHz 30 seconds after the boot: for a --capped Image, the
 # release. Without it a --capped Image stays at 1552 MHz until somebody raises the limit by hand, for tests.
-# usage: pack.sh [--autostart] Inferno-MIFLAB-G928F-GPU772.zip Image "kernel name" out.zip
+# --block ADDRESS keeps the kernel off the 4 KB page of a bad RAM cell (block_page.py): for one phone, never a release.
+# usage: pack.sh [--autostart] [--block ADDRESS] Inferno-MIFLAB-G928F-GPU772.zip Image "kernel name" out.zip
 set -euo pipefail
 HERE=$(dirname "$(readlink -f "$0")")
 AUTO=; if [ "$1" = --autostart ]; then AUTO=init.inferno.rc; shift; fi
+BLOCK=; if [ "$1" = --block ]; then BLOCK=$2; shift 2; fi
 ZIP=$(readlink -f "$1"); IMG=$(readlink -f "$2"); NAME=$3; OUT=$(readlink -m "$4")
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 unzip -q "$ZIP" -d "$T"
 cp "$IMG" "$T/Image"; chmod 644 "$T/Image"
+case "$NAME" in *[\'\|\&\\]*) echo "no quotes or | & \\ in the name"; exit 1;; esac
 [ "$(grep -c '^kernel.string=' "$T/anykernel.sh")" = 1 ]
 sed -i "s|^kernel.string=.*|kernel.string=$NAME|" "$T/anykernel.sh"
 if [ "$AUTO" ]; then
@@ -21,6 +24,10 @@ if [ "$AUTO" ]; then
     N
   }" "$T/anykernel.sh"
 fi
+if [ "$BLOCK" ]; then
+  python3 "$HERE/block_page.py" "$T/dt" "$T/dt.new" "$BLOCK"; mv "$T/dt.new" "$T/dt"; chmod 644 "$T/dt"
+fi
+sh -n "$T/anykernel.sh"
 find "$T" -exec touch -h -d '2026-12-25 21:00:00 UTC' {} +
 rm -f "$OUT"; cd "$T"
 zip -r6 -X -q "$OUT" META-INF tools anykernel.sh init.zero.rc $AUTO Image dt LICENSE ramdisk patch modules
