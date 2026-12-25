@@ -2,9 +2,10 @@
 
 **1856 MHz RAM on the Galaxy S6 edge+ (SM-G928F, Exynos 7420), from the kernel alone.**
 
-> **On hold, 25 December 2026, 23:00.** The phone restarted during 3DMark Slingshot Unlimited on the first
-> kernel, which ran 1872 MHz at 1000 mV instead of the tested 900 ([findings](docs/findings.md), section 9). The new
-> one runs 1856 MHz at 900 mV and is being tested. The table below is still from the first one. Wait until this note is gone.
+> **On hold, 26 December 2026.** 1872 MHz crashed the phone twice in 3DMark Slingshot Unlimited, and 1856 MHz passed one run and froze
+> in the next, although both are clean in memory tests ([findings](docs/findings.md), section 9). 1792 MHz is being tried now. If
+> that fails too, the release will be the kernel without Samsung's 1464 MHz limits, at the stock 1552 MHz. Everything below that
+> speaks of 1856 MHz is a test result, not a recommendation. Wait until this note is gone.
 
 Samsung runs the LPDDR4 of this phone at 1552 MHz. Inferno adds a real 1856 MHz step, 19.6 % more clock, without
 touching the bootloader, the RAM voltage or the system. It is a patch for

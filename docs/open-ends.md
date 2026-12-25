@@ -27,11 +27,20 @@ This is the most promising lead above 1920 MHz.
 - **Might bring:** more room at 1936 MHz, at the cost of about 2 ns latency.
 - The register fields are in `lab/mif/mif_rows.h`. Write latency also stays at 14, where the specification wants 16.
 
-## 1872 MHz at 900 mV under a full GPU load
+## Why 3DMark fails where memory tests pass
 
-1872 MHz was always clean in memory tests, but restarted the phone twice in 3DMark. Both times it ran at 1000 mV by mistake,
-see [findings](findings.md), section 9. Nobody has run 3DMark at 1872 MHz and 900 mV, so either the voltage or the speed
-itself may be to blame. `FAST` in `kernel/mif/bake.py` sets the speed.
+**This is the question that decides everything.** 1872 and 1856 MHz are clean in memory tests and fail in 3DMark within one or two
+runs, see [findings](findings.md), section 9. Not separated yet, in the order worth trying:
+
+1. **The CPU and GPU undervolt of the test phone.** Run 3DMark three times at 1856 MHz with their normal voltages. If it
+   passes, the RAM was never the problem.
+2. **A supply that dips under a heavy GPU load.** Try 925 and 950 mV at 1856 MHz. That needs no new kernel: write
+   `1856000 925000` to `/sys/class/devfreq/exynos7-devfreq-mif/volt_table`. It counts from the next speed change on.
+3. **Delays that are right for each lane.** The kernel uses one value for all lanes. `bake.py` takes one per lane.
+4. **A lower speed.** `bake.py --fast` takes any step from 1744 to 1904 MHz.
+
+`miflab game` loads CPU, GPU and RAM together and tells wrong arithmetic from wrong memory. It has not run on the phone, and its
+GPU part doesn't keep the shaders busy, so 3DMark stays the real test.
 
 ## 950 mV above 1920 MHz
 

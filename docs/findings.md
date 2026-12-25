@@ -45,7 +45,7 @@ steps of a delay line, and the bootloader centred them for 1552 MHz. At 1808 MHz
 That is about one write step per 47 MHz above 1552. With centred lanes, 1808 to 1920 MHz passed at 900 mV, 330 GB each.
 
 **One value for all lanes is enough at 1872 MHz:** +7 for writing and +3 for reading, within 2 steps of every lane's own
-best value. The kernel uses these two numbers, so it needs no tuning per phone. They live in the PHY registers `OFFSETW`
+best value. The kernel uses one number for writing and one for reading (+5 and +3 at 1792 MHz), so it needs no tuning per phone. They live in the PHY registers `OFFSETW`
 (+0x30) and `OFFSETR` (+0x20), one byte per lane. The offset field in Samsung's speed table (`PHY_DVFS_CON0`) does
 nothing on this phone.
 
@@ -56,11 +56,12 @@ back to stock just before the switch down, so the RAM ran at full speed with sto
 RAM runs from the second PLL, 83,750 round trips were clean. In the kernel this is the second call of
 `exynos7_devfreq_mif_preset()`, after `clk_set_rate(mif_pll)` and before `clk_set_parent()`.
 
-## 5. Why 1856 MHz
+## 5. Results per speed
 
 | Speed | Results with centred lanes, 900 mV unless noted |
 |---:|---|
-| 1856 | 503 GB clean. The finished kernel has run 3DMark once so far, without a crash |
+| 1792 | 988 GB clean with Samsung's delays. 3DMark: not run yet |
+| 1856 | 503 GB clean. **3DMark ran through once and froze the phone the second time** (section 9) |
 | 1872 | Always clean in memory tests: 340, 496 and 503 GB with the module, 990 GB with the first finished kernel, which gave it 1000 mV by mistake. **Crashed twice in 3DMark** (section 9) |
 | 1888 | 340 GB clean |
 | 1904 | 330, 340 and 335 GB clean, failed once after 67 GB with the RAM supply raised to 1150 mV |
@@ -68,7 +69,7 @@ RAM runs from the second PLL, 83,750 round trips were clean. In the kernel this 
 | 1936 | Always failed: after 23 and 196 GB at 900 mV, after 300 GB at 950 mV |
 
 The limit moves a little from start to start, probably because the bootloader trains slightly differently each time.
-1856 MHz is five 16 MHz steps below the first speed that always fails.
+**These are memory tests. No speed above 1552 MHz has survived repeated 3DMark runs so far**, so none of them is proven for daily use.
 
 Switching at 1856 MHz: 83,750 round trips to lower speeds without wrong data. At 1872 MHz: 83,600 round trips to lower speeds with each lane's own delays, 55,900 with the shared delays, and
 58,009 with the finished kernel's own code. No wrong data in any of them.
@@ -109,19 +110,38 @@ The bootloader wakes the RAM with its own 1552 MHz values. The kernel therefore 
 sleeps and gives the owner's limit back after waking. That path passes in the emulator. On the phone, a measured run
 across real sleep is still missing.
 
-## 9. Two crashes in 3DMark, and a voltage nobody asked for
+## 9. Three failures in 3DMark, and a voltage nobody asked for
 
-The first finished kernel passed 990 GB of memory tests at 1872 MHz and 58,009 switches. Then the phone restarted twice in
-3DMark Slingshot Unlimited, the second time about 30 seconds into graphics test 1. In the first crash the kernel had read a
-pointer with one byte lost. At 1552 MHz the same benchmark ran through.
+The first finished kernel passed 990 GB of memory tests at 1872 MHz and 58,009 switches. Then 3DMark Slingshot Unlimited
+brought the phone down:
 
-- **Heat wasn't it.** The bootloader read 59 °C and 57 °C right after the two restarts.
+| Kernel | 3DMark | What happened |
+|---|---|---|
+| 1872 MHz, 1000 mV | 0 of 2 runs passed | Kernel panic, a pointer had lost one byte. Then a restart without any message, 30 seconds into graphics test 1 |
+| 1856 MHz, 900 mV | 1 of 2 runs passed | Froze in graphics test 2 |
+| 1552 MHz, Samsung's limits lifted | 1 of 1 run passed | |
+
+- **Heat wasn't it.** The bootloader read 59, 57 and 52 °C right after the three restarts.
 - **The memory test missed it** because its GPU load only moves data. A game also keeps the shaders busy, which draws much more.
 - **The voltage was wrong.** Reading the regulator back showed 1000 mV at 1872 MHz instead of 900. The kernel's voltage table
   gives an unknown speed the highest voltage of the domain. All tuning had been done at 900 mV.
 
-The answer was both at once: 900 mV as tuned, and one step back to 1856 MHz. Which of the two would have been enough is
-unknown. With them, Slingshot ran through, and the kernel's own count (`time_in_state_raw`) shows that the RAM was at 1856 MHz.
+The next kernel ran 1856 MHz at 900 mV, as tuned. The kernel's own count (`time_in_state_raw`) shows that the RAM really
+was at 1856 MHz in the run that passed. The freeze came one run later, so the wrong voltage was not the whole story.
+
+**The cause is not known.** One thing was never separated from it: the test phone runs an undervolt, 100 mV less on all CPU
+cores and 37.5 mV less on the GPU. It was stable for a long time, but with the RAM held at 1464 MHz in games. Faster RAM lets the
+CPU and GPU work harder. The missing test is 3DMark with their normal voltages, see [open ends](open-ends.md).
+
+**Don't trust a memory test alone.** Almost 3 TB of clean data at 1856 and 1872 MHz said nothing about this.
+
+A practical note: after a crash that needs a forced restart, `/proc/last_kmsg` doesn't show the end. It holds the first 512 KB of
+a 2 MB ring, and the bootloader starts at its beginning again.
+
+### What the lifted limits bring at 1552 MHz
+
+Slingshot Unlimited, single runs: graphics test 1 went from 13.2 to 14.26 fps (+8 %). Test 2 depends on the shaders and
+stayed the same (6.56 and 6.65 fps).
 
 ## 10. Voltage apps show wrong RAM voltages after the update
 
@@ -131,7 +151,7 @@ are the lowest positions of its sliders. The kernel therefore calls itself `3.10
 is renewed. The true values are in `/sys/class/devfreq/exynos7-devfreq-mif/volt_table`. **Don't restore a RAM voltage
 profile that was saved with another kernel.**
 
-## 9. The bad RAM cell of the test phone
+## 11. The bad RAM cell of the test phone
 
 Now and then a test failed at Samsung's own 1552 MHz, always by one bit: bit 4 at page offset `0x72a`, a 1 read as 0. For
 a while this looked like a leftover of failed overclocks, then like Samsung's slow refresh. Both were wrong. The physical
@@ -151,7 +171,7 @@ as it is.
 speed. `miflab cells` prints addresses, and `miflab base` tests the stock speed. `pack.sh --block ADDRESS` can build a zip that keeps
 Android off that 4 KB page. It has not been tried on a phone.
 
-## 10. Accidents worth knowing about
+## 12. Accidents worth knowing about
 
 - **Stopped-phone tests can crash the phone.** To measure delays, all CPUs stop while the RAM runs on doubtful timing. The
   sound chip kept reading the RAM after the lock sound. One such test ended in a loud crackle and a power-off.

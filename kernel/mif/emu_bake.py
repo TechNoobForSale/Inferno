@@ -5,12 +5,13 @@ usage: emu_bake.py Image.inferno kallsyms.txt inferno_mif.ko [w0 .. r3]    (the 
 """
 import os, random, struct, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__)); lab = here + '/../../lab/mif/'
-LANES = [int(x, 16) for x in sys.argv[4:12]] or [0x707] * 4 + [0x303] * 4
 exec(open(lab + 'emu_test.py').read().split('# ---- the scenarios')[0])
 
 # ---- what probe would have left behind ------------------------------------
 FREQ = [r64(VA['opp'] + 24 * i + 8) for i in range(13)]
-TOP = FREQ[0]; assert TOP in (1856000, 1872000) and FREQ[1:4] == [1552000, 1264000, 1026000] and [r64(VA['opp'] + 24 * i) for i in range(13)] == list(range(13))
+if FREQ[0] == 1552000: exec(open(here + '/emu_limits.py').read()); sys.exit()       # built with --limits
+TOP = FREQ[0]; assert 1744000 <= TOP <= 1904000 and FREQ[1:4] == [1552000, 1264000, 1026000] and [r64(VA['opp'] + 24 * i) for i in range(13)] == list(range(13))
+LANES = [int(x, 16) for x in sys.argv[4:12]] or [(TOP - 1552000 + 22000) // 45000 * 0x101] * 4 + [0x303] * 4
 VOLT = [900000, 837500, 756250, 700000, 662500] + [650000] * 8          # the new speed isn't in Samsung's voltage table and keeps its own
 for i in range(13): w64(VA['opp'] + 24 * i + 16, 900000)                 # as in the image, before the driver starts
 w32(VA['off'], 0); w32(VA['off'] + 4, 31250)                            # the owner's undervolt at 1552
