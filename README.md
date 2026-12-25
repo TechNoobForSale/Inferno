@@ -2,7 +2,7 @@
 
 **1872 MHz RAM on the Galaxy S6 edge+ (SM-G928F, Exynos 7420), from the kernel alone.**
 
-> **On hold, 25 December 2025, 23:00.** The phone soft rebooted during 3DMark Slingshot Unlimited on this kernel, after
+> **On hold, 25 December 2026, 23:00.** The phone restarted during 3DMark Slingshot Unlimited on this kernel, after
 > all tests below had passed. The cause is not known yet. Don't use 1872 MHz with data you need until this note is gone.
 
 Samsung runs the LPDDR4 of this phone at 1552 MHz. Inferno adds a real 1872 MHz step, 20.6 % more clock, without
@@ -19,7 +19,7 @@ rebuilt byte for byte.
 | Latency | 252.0 ns | 241.6 ns | −4.1 % |
 | Wrong data | 0 | **0 in 990 GB** | |
 
-Measured on the phone with the finished kernel, GPU at 772 MHz (`miflab kernel 10`, 25 December 2025). Reading and
+Measured on the phone with the finished kernel, GPU at 772 MHz (`miflab kernel 10`, 25 December 2026). Reading and
 writing alone gain less because something else in the chip limits them before the RAM does.
 
 ## Is it for my phone?

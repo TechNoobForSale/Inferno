@@ -1,6 +1,6 @@
 # Findings
 
-All results come from one SM-G928F (Samsung LPDDR4, 8 Gb dies, voltage group 8) in December 2025. Speeds are RAM clocks;
+All results come from one SM-G928F (Samsung LPDDR4, 8 Gb dies, voltage group 8) in December 2026. Speeds are RAM clocks;
 the data rate is twice that. "GB checked" is data written by the GPU, read back and compared.
 
 ## 1. The kernel owns the RAM speed
