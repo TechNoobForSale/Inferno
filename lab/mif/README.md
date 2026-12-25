@@ -51,6 +51,10 @@ camera, display, video and GPU blocks and of the Wi-Fi and modem links.
 miflab keeps /proc/inferno_mif open ("keep"). However it ends, the module then goes back
 to stock.
 
+`miflab latency [MHZ ...]`: read latency 32, 36 and 40 at the speeds they are made for. The
+chips allow each one only between two clocks (with DBI: 32 up to 1600 MHz, 36 up to 1866, 40
+up to 2133), so the failures of 28 and 36 at 1552 MHz in rltest say nothing.
+
 `miflab hop MHZ [mV] [MIN]`: switching test, stock first, then the step held for 30 s,
 then the step with switching.
 

@@ -51,7 +51,8 @@ static int fake_shot(const char *s)
 	int rl36 = !!strstr(s0, "d11:2008b8"), good = strstr(s0, "d4:4e04") != 0;
 	for (; sscanf(s, " %*c%u:%x%n", &reg, &val, &n) == 2; s += n) ;
 	if (*s) return -EINVAL;
-	if (rl36 && !good) bad[0] += 648;
+	if (rl36 && !good && (f < 1604 || getenv("RL36BAD"))) bad[0] += 648;
+	if (strstr(s0, "d11:2008bc") && (!strstr(s0, "d6:319ba16a") || !strstr(s0, "p5:2800b0") || f < 1866)) abort();
 	if (!strstr(s0, ".50:1000000:1000000") && getenv("NEEDS_RESYNC"))
 		memset(off, 0, 2 * sizeof off[0]);
 	for (int k = 0; k < 3; k++)

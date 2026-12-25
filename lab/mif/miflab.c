@@ -14,6 +14,7 @@
  *   miflab untune               forget it
  *   miflab quiet [SECONDS]     who else uses the RAM while the CPUs stand still, stock speed
  *   miflab lines [MHZ]          room of each data line around the tuned delays, screen off
+ *   miflab latency [MHZ ...]    read latency 32, 36 and 40 above 1600 MHz, screen off
  *   miflab hop MHZ [mV] [MIN]   speed switching: from the step to Samsung's lower speeds
  *                               and back all the time, with the error test running
  *   miflab rltest [N]           why read latency 36 fails at 1552 MHz, from variant N on
@@ -355,6 +356,7 @@ static void cool_down(int target, int max_secs)
 	}
 }
 
+#include "mif_rows.h"
 #include "gpu.h"
 #ifndef TEST_ROUND
 #define TEST_ROUND gpu_test_round
@@ -1508,6 +1510,102 @@ static int lines(int mhz)
 	return 0;
 }
 
+/*
+ * Read latencies at the speeds they are made for. The chips allow each one only
+ * between two clocks (with DBI: 32 up to 1600 MHz, 36 up to 1866, 40 up to 2133),
+ * so a trial of 36 at 1552 says nothing.
+ */
+static void latency_words(char *b, int size, int mhz, int rl, int fetch, int train)
+{
+	struct mif_row w = { 0 };
+	mif_make_row(mhz, 32, &w);
+	snprintf(b, size, " d2:%x d4:%x d6:%x d11:%x p4:%x p5:%x", (w.data & ~63) | rl, w.fetch + fetch,
+		 0x319ba00a | (rl / 4 + 12 + train) << 4, 0x00200800 | (0x28 | (rl / 4 - 3)) << 2,
+		 rl << 24 | 0xb000, rl << 16 | 0xb0);
+}
+
+static int latency_try(const struct tune *t, int rl, int fetch, int train)
+{
+	enum { TESTS = 12 };
+	unsigned late[2] = { 0 }, early[2] = { 0 }, other[2] = { 0 }, dq = 0;
+	double seen = 1e-9;
+	char words[120];
+	struct shot s;
+	int wrong = 0, n;
+
+	latency_words(words, sizeof words, t->mhz, rl, fetch, train);
+	say("  RL %d%s%s", rl, fetch == 1 ? ", fetch +1" : fetch == 2 ? ", fetch +2" : "",
+	    train == 1 ? ", training +1" : train == -1 ? ", training -1" : "");
+	sync();
+	usleep(20000);
+	for (n = 0; n < TESTS && wrong < 6; n++) {
+		int r = tune_shot(t, 0, 0, 0, 0, words, &s);
+		if (r)
+			return r;
+		wrong += s.lane[0] || s.lane[1];
+		seen += s.seen / 1000.0;
+		dq |= s.dq;
+		for (int l = 0; l < 2; l++) {
+			late[l] += s.late[l];
+			early[l] += s.early[l];
+			other[l] += s.other[l];
+		}
+	}
+	if (!wrong)
+		say(": clean, %.0f MB\n", seen * 1000 * 8 / 1e6);
+	else
+		say(": %d of %d wrong, lines %04x, per 1000 words late %.1f %.1f early %.1f %.1f other %.1f %.1f\n", wrong, n, dq,
+		    late[0] / seen, late[1] / seen, early[0] / seen, early[1] / seen, other[0] / seen, other[1] / seen);
+	return wrong;
+}
+
+static int latency(int n, char **arg)
+{
+	static char *const usual[] = { "1648", "1744", "1872", "1904", "1920", "1936" };
+	static const int more[][2] = { { 1, 0 }, { 2, 0 }, { 0, 1 }, { 0, -1 } };
+	int r, searched = 0;
+
+	load_tune();
+	if (!ntuned) {
+		say("There are no tuned delays yet.\n");
+		return -ENOENT;
+	}
+	if (!n) {
+		n = sizeof usual / sizeof *usual;
+		arg = (char **)usual;
+	}
+	say("Wrong words by lane a and b: what belongs 8 beats later, earlier, or neither.\n");
+	for (int i = 0; i < n; i++) {
+		struct tune t;
+		int f = atoi(arg[i]);
+		if (f < 1604 || f > 2000 || f % 4 || !tune_at(f, &t)) {
+			say("%s: 1604 to 2000 MHz in steps of 4.\n", arg[i]);
+			return -EINVAL;
+		}
+		say("%d MHz at %.1f mV, %.1f ns with RL 32, %.1f with 36\n", f, shot_uv / 1000.0, 32e3 / f, 36e3 / f);
+		r = latency_try(&t, 32, 0, 0);
+		if (r < 0)
+			return r;
+		r = latency_try(&t, 36, 0, 0);
+		if (r < 0)
+			return r;
+		if (r && !searched) {
+			searched = 1;	/* what else has to move along? */
+			for (unsigned j = 0; j < sizeof more / sizeof *more && r; j++) {
+				r = latency_try(&t, 36, more[j][0], more[j][1]);
+				if (r < 0)
+					return r;
+			}
+		}
+		if (f > 1866) {
+			r = latency_try(&t, 40, 0, 0);
+			if (r < 0)
+				return r;
+		}
+	}
+	return 0;
+}
+
 /* The kernel's speed table has one offset per speed. Does it do the same job? */
 static int kernel_table(void)
 {
@@ -1860,6 +1958,7 @@ int main(int argc, char **argv)
 	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
 	int is_hop = !strcmp(cmd, "hop") && argc >= 3;
 	int is_rl = !strcmp(cmd, "rltest"), is_quiet = !strcmp(cmd, "quiet"), is_lines = !strcmp(cmd, "lines");
+	int is_latency = !strcmp(cmd, "latency");
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
@@ -1873,8 +1972,8 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | untune | stock\n   options: rl36 ram=mV mv=mV\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | untune | stock\n   options: rl36 ram=mV mv=mV\n");
 		return 2;
 	}
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
@@ -1907,11 +2006,11 @@ int main(int argc, char **argv)
 		(void)!system("input keyevent 224 >/dev/null 2>&1");
 		return r ? 1 : 0;
 	}
-	if (is_sweep || is_tune || is_table || is_levers || is_rl || is_lines) {
+	if (is_sweep || is_tune || is_table || is_levers || is_rl || is_lines || is_latency) {
 		say("Turn the screen off with the power button and leave the phone alone for some minutes.\n");
 		r = take_over();
 		if (!r && !(r = wait_dark()))
-			r = is_lines ? lines(argc > 2 ? atoi(argv[2]) : 1920) : is_rl ? rltest(argc > 2 ? atoi(argv[2]) : 0) : is_levers ? levers(atoi(argv[2]), atoi(argv[3])) :
+			r = is_latency ? latency(argc - 2, argv + 2) : is_lines ? lines(argc > 2 ? atoi(argv[2]) : 1920) : is_rl ? rltest(argc > 2 ? atoi(argv[2]) : 0) : is_levers ? levers(atoi(argv[2]), atoi(argv[3])) :
 			    is_table ? kernel_table() : is_tune ? tune(atoi(argv[2]) > 1552 ? atoi(argv[2]) : 1568, atoi(argv[3]),
 					   argc > 4 && atoi(argv[4]) >= 4 ? atoi(argv[4]) : 32) :
 				      sweep(argc - 2, argv + 2);
