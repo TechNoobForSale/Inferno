@@ -40,6 +40,7 @@ def cstr(a):
 regs, log, seq = {}, [], []
 S = dict(mux='pll', uv=806250, time=0, lockmax=1800, spin=0, locked={}, cl=True, now=None, irq=False, heap=0)
 PLL = 0x10570150
+MR = dict(auto=0xc0, mr23=[0xc0] * 4, start=[None] * 4, stop=[None] * 4, out=[0] * 4)     # the RAM chips' oscillator, 1.1 GHz
 def pll_mhz():
     c = regs[PLL]; return 24 * (c >> 16 & 0x3ff) / ((c >> 8 & 63) << (c & 7)) / 2
 def mmio_r(uc, off, size, ud):
@@ -54,8 +55,23 @@ def mmio_r(uc, off, size, ud):
         return int(S['time'] * pll_mhz() / 2) & 0xffffffff          # counter at half MIF
     if off in (0x10570414, 0x10571008): return 0
     if off & 0xfffff == 0x51000: return 1 << 20
+    if off & 0xfffff == 0x54 and 0x10800000 <= off < 0x10c00000: return MR['out'][(off >> 20) - 0x108]
     return regs.get(off, 0)
+def direct(ch, v):
+    kind, mr = v >> 24, v >> 10 & 0x3f
+    assert not regs.get(0x10890014 + ch * 0x100000, 0) & 0x10020000 or v in (0x09001000, 0x09101000) or kind == 0
+    if kind == 3:
+        op = v >> 2 & 0xff
+        if op == 0x4b: MR['start'][ch], MR['stop'][ch] = S['time'], None
+        elif op == 0x4d: assert MR['mr23'][ch] == 0, 'stop with automatic stop set'; MR['stop'][ch] = S['time']
+        else: raise AssertionError('unknown MPC')
+    elif kind == 9 and mr in (18, 19):
+        n = MR['mr23'][ch]; ns = ((S['time'] if MR['stop'][ch] is None else MR['stop'][ch]) - MR['start'][ch]) * 1000
+        if n: ns = min(ns, {0: n * 16, 1: 2048, 2: 4096, 3: 8192}[n >> 6] / S['khz_mhz']() * 1000)
+        c = int(ns * 1.1) & 0xffff; MR['out'][ch] = c >> 8 if mr == 19 else c & 255
+    elif kind == 0 and mr == 23: MR['mr23'][ch] = v >> 2 & 0xff
 def mmio_w(uc, off, size, v, ud):
+    if off & 0xff0fffff == 0x10000010 and 0x10800000 <= off < 0x10c00000: direct((off >> 20) - 0x108, v)
     if off == PLL:
         assert S['mux'] == 'bus0', 'PLL touched while the memory runs from it'
         v &= ~(1 << 29)
@@ -145,6 +161,8 @@ def snap():
     d = lambda i, o: regs.get(0x10800000 + i * 0x100000 + o, 0)
     return [(d(i, 0x20) & 255, d(i, 0x34), d(i, 0x38), d(i, 0x3c), d(i, 0x4c), d(i, 0x200c4) & 0xfff) for i in range(4)]
 held = []
+def QOS(v): S['cap'] = v
+S['khz_mhz'] = pll_mhz
 def call(n):
     """returns the value for x0, or None to run the real code"""
     if n in ('mutex_lock', 'mutex_unlock'):
@@ -163,13 +181,18 @@ def call(n):
     if n == 'printk': log.append('printk ' + fmt(cstr(ga(0)), varargs(1)).strip()); return 0
     if n == '__copy_from_user': u.mem_write(ga(0), bytes(u.mem_read(ga(1), ga(2)))); return 0
     if n == 'sscanf':
-        m = re.match(r'set (\d+) (\d+)', cstr(ga(0)))
+        m = re.match(re.escape(cstr(ga(1))).replace('%u', r'(\d+)').replace('\\ ', ' '), cstr(ga(0)))
         if not m: return 0
-        w32(ga(2), int(m[1])); w32(ga(3), int(m[2])); return 2
+        for i, x in enumerate(m.groups()): w32(ga(2 + i), int(x))
+        return len(m.groups())
     if n == 'strncmp': return int(bytes(u.mem_read(ga(0), ga(2))) != bytes(u.mem_read(ga(1), ga(2))))
     if n == 'memcmp': return int(bytes(u.mem_read(ga(0), ga(2))) != bytes(u.mem_read(ga(1), ga(2))))
     if n == 'memset': u.mem_write(ga(0), bytes([ga(1) & 255]) * ga(2)); return ga(0)
-    if n == 'pm_qos_add_request_trace': log.append('qos %d' % ga(4)); return 0
+    if n == 'pm_qos_add_request_trace':
+        log.append('qos %d' % ga(4))
+        if ga(3) == 6: QOS(ga(4) & 0xffffffff)
+        return 0
+    if n == 'pm_qos_update_request': log.append('qos update %d' % (ga(1) & 0xffffffff)); QOS(ga(1) & 0xffffffff); return 0
     if n == 'regulator_set_voltage':
         S['uv'] = ga(1) & 0xffffffff; log.append('volt %d (mux %s)' % (S['uv'], S['mux'])); return 0
     if n == 'regulator_get_voltage': return S['uv']
@@ -258,6 +281,31 @@ assert 'step=1800 running=1' in text and 'counted_khz=900' in text
 assert write('stock') == 0 and S['now'] == (1552, 806250, [stock_row] * 4) and S['cl']; same()
 S['now'] = None; assert write('stock') == 0 and S['now'] is None     # nothing to do twice
 
+# the RAM chips' own count, with and without automatic stop, at stock and at a step
+PF, KB = HEAP + 0xb000, HEAP + 0xc000
+def osc():
+    r = write('osc'); assert r == 0, r
+    m = re.search(r'osc_mode=(\d) osc=(\d+) (\d+) (\d+) (\d+)', show()); return [int(x) for x in m.groups()]
+for i in range(4): regs[0x10890014 + i * 0x100000] = 0x10020001
+for mr23, mode in ((0xc0, 1), (0, 2)):
+    MR['mr23'] = [mr23] * 4
+    a = osc(); assert write('set 1600 837500') == 0; b = osc(); assert write('stock') == 0
+    assert a[0] == b[0] == mode and MR['mr23'] == [mr23] * 4, (a, b, MR)
+    print('chip clock from its own count, mode %d: %.1f MHz' % (mode, 1552 * a[1] / b[1])); assert abs(1552 * a[1] / b[1] - 1600) < 1
+    assert all(regs[0x10890014 + i * 0x100000] == 0x10020001 for i in range(4))
+# the GPU driver's 1464 MHz rule, off and back on
+assert write('gpucap 0') == -19
+u.mem_write(PF + 0x1a0, struct.pack('<II', 1464000, 700)); w64(0xffffffc001700c18, KB); w64(KB + 0x1d50, PF)
+assert write('gpucap 0') == 0 and r32(PF + 0x1a0) == 0 and log == ['qos update 2147483647'] and 'gpu_rule=off' in show()
+assert write('gpucap 0') == 0 and write('gpucap 1') == 0 and r32(PF + 0x1a0) == 1464000
+assert write('gpucap 0') == 0
+# holding one of Samsung's lower levels
+assert write('cap 1552000') == -22 and write('cap 100') == -22
+def QOS(v):
+    S['cap'] = v; w64(DATA + 0x120, min(v, 1552000))
+assert write('set 1600 850000') == 0 and write('cap 1464000') == 0 and write('set 1600 850000') == -11
+assert write('cap 0') == 0 and write('set 1600 850000') == 0 and write('stock') == 0
+
 S['lockmax'] = 1700                                                   # a PLL that will not lock
 assert write('set 1712 875000') == -5, 'no-lock step must fail'
 assert S['now'] == (1552, 806250, [stock_row] * 4) and S['cl']; same()
@@ -270,7 +318,7 @@ assert 'running=0' in show() and write('set 1616 850000') == -11
 run(sym['exynos7_devfreq_mif_set_freq'], DATA, 0, 3); assert S['now'] == (1552, 806250, [stock_row] * 4), S['now']
 w64(DATA + 0x120, 1552000); assert write('stock') == 0
 assert write('set 1600 850000') == 0 and S['now'][0] == 1600          # unloading goes back to stock
-run(local['pm_event'], 0, 3, 0); assert S['now'][0] == 1552
+run(local['pm_event'], 0, 3, 0); assert S['now'][0] == 1552 and r32(PF + 0x1a0) == 1464000
 assert write('hold') == 0 and write('set 1600 850000') == 0
 run(local['inferno_mif_exit']); assert S['now'] == (1552, 806250, [stock_row] * 4) and not held; same()
 print('all emulator checks passed')

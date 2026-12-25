@@ -6,6 +6,7 @@
  *   miflab base                 measure stock 1552 MHz, change nothing
  *   miflab try MHZ [mV]         stock, then one step, compared
  *   miflab climb FROM TO [mV]   16 MHz at a time, stops at the first problem
+ *   miflab proof MHZ [mV]       is the step real? RAM chips' own count, bandwidth
  *   miflab stock                back to stock now
  *
  * The GPU makes the RAM traffic and checks the data, because it moves far more
@@ -89,8 +90,14 @@ static int proc_read(char *b, int size)
 
 static int load_module(void)
 {
-	if (!access(PROC, F_OK))
-		return 0;
+	char b[LIVE];
+	if (proc_read(b, sizeof b) > 0) {
+		if (strstr(b, "osc_mode="))
+			return 0;
+		/* an older build is loaded: replace it */
+		if (syscall(SYS_delete_module, "inferno_mif", O_NONBLOCK))
+			return -errno;
+	}
 	int f = open(DIR_ "inferno_mif.ko", O_RDONLY | O_CLOEXEC);
 	if (f < 0)
 		return -errno;
@@ -140,7 +147,7 @@ static struct { char path[80], old[24]; } cap[2];
 
 /* the GPU's own clock range, 0 = no limit */
 static char gpu_dir[64];
-static int gpu_mid, gpu_old[2];
+static int gpu_top, gpu_mid, gpu_old[2];
 
 static void gpu_put(const char *name, int v)
 {
@@ -178,6 +185,8 @@ static void gpu_find(void)
 	if (!f)
 		return;
 	while (fscanf(f, "%d", &v) == 1) {
+		if (v > gpu_top)
+			gpu_top = v;
 		if (v <= GPU_WARM && v > gpu_mid)
 			gpu_mid = v;
 	}
@@ -447,40 +456,47 @@ static void *live_thread(void *p)
  * clock, long before the RAM does. -1 on a GPU fault. live = module readout
  * taken in the middle of the load.
  */
+static double burst(int kind, char *live)
+{
+	pthread_t th[4], lt;
+	struct bw w[4];
+	double sum = 0;
+
+	cool_down(COOL, 30);
+	phase = 0;
+	for (int i = 0; i < nbig; i++) {
+		w[i] = (struct bw){ .id = i, .kind = kind };
+		pthread_create(&th[i], NULL, bw_thread, &w[i]);
+	}
+	if (live)
+		pthread_create(&lt, NULL, live_thread, live);
+	if (gpu_ok) {
+		sum = gpu_bandwidth(kind, 0.4);
+	} else {
+		usleep(50000);
+		phase = 1;
+		usleep(400000);
+	}
+	phase = 2;
+	for (int i = 0; i < nbig; i++) {
+		pthread_join(th[i], NULL);
+		if (sum >= 0)
+			sum += w[i].rate / 1e9;
+	}
+	if (live)
+		pthread_join(lt, NULL);
+	return sum;
+}
+
 static double bandwidth(int kind, char *live)
 {
 	double best = 0;
 	for (int r = 0; r < 3; r++) {
-		pthread_t th[4], lt;
-		struct bw w[4];
-		double sum = 0;
-		cool_down(COOL, 30);
-		phase = 0;
-		for (int i = 0; i < nbig; i++) {
-			w[i] = (struct bw){ .id = i, .kind = kind };
-			pthread_create(&th[i], NULL, bw_thread, &w[i]);
-		}
-		if (live && r == 1)
-			pthread_create(&lt, NULL, live_thread, live);
-		if (gpu_ok) {
-			sum = gpu_bandwidth(kind, 0.4);
-		} else {
-			usleep(50000);
-			phase = 1;
-			usleep(400000);
-		}
-		phase = 2;
-		for (int i = 0; i < nbig; i++) {
-			pthread_join(th[i], NULL);
-			if (sum >= 0)
-				sum += w[i].rate / 1e9;
-		}
-		if (live && r == 1)
-			pthread_join(lt, NULL);
-		if (sum < 0)
+		double v = burst(kind, r == 1 ? live : NULL);
+		if (v < 0)
 			return -1;
-		if (sum > best)
-			best = sum;
+		if (v > best)
+			best = v;
 	}
 	return best;
 }
@@ -727,6 +743,145 @@ static int step(unsigned mhz, unsigned uv, int secs, const struct result *stock)
 	return e;
 }
 
+/*
+ * Is the step real? Samsung's own steps are the yardstick: they are measured
+ * the same way, in turns, so heat and drift hit all of them alike.
+ *
+ * 1. The oscillator inside each RAM chip counts for a fixed number of the
+ *    clocks that reach the chip. Count at 1552 / count here * 1552 = the clock
+ *    the chip sees. A speed that is only claimed stays at 1552.
+ * 2. Bandwidth with the GPU at full clock and its 1464 MHz rule off.
+ */
+#define PTS 4
+
+static int go_to(int mhz, unsigned uv)
+{
+	char c[48];
+	int r = proc_write("stock");
+	if (r)
+		return r;
+	snprintf(c, sizeof c, "cap %d", mhz < 1552 ? mhz * 1000 : 0);
+	r = proc_write(c);
+	if (!r && mhz > 1552) {
+		snprintf(c, sizeof c, "set %d %u", mhz, uv);
+		r = proc_write(c);
+	}
+	return r;
+}
+
+/* mean and standard error */
+static void stats(const double *v, int n, double *mean, double *err)
+{
+	double s = 0, q = 0;
+	for (int i = 0; i < n; i++)
+		s += v[i] / n;
+	for (int i = 0; i < n; i++)
+		q += (v[i] - s) * (v[i] - s);
+	*mean = s;
+	*err = n > 1 ? sqrt(q / (n - 1) / n) : 0;
+}
+
+static int proof(int mhz, unsigned uv)
+{
+	enum { R1 = 10, R2 = 5 };
+	const int pt[PTS] = { 1264, 1464, 1552, mhz };
+	double chip[PTS][R1], bw[PTS][3][R2], m, e;
+	struct result info[PTS] = { 0 };
+	char t[LIVE], dll[PTS][80] = { "" };
+	int r = 0;
+
+	say("1. The clock that the RAM chips count themselves\n");
+	for (int k = 0; k < R1 && !r; k++) {
+		double c[PTS];
+		for (int j = 0; j < PTS && !r; j++) {
+			int i = k & 1 ? PTS - 1 - j : j;
+			unsigned o[4] = { 0 };
+			const char *p;
+			r = go_to(pt[i], uv);
+			if (r) {
+				say("  %d MHz refused: %s\n", pt[i], strerror(-r));
+				break;
+			}
+			r = proc_write("osc");
+			if (r) {
+				say("  The RAM chips gave no count: %s\n", strerror(-r));
+				break;
+			}
+			proc_read(t, sizeof t);
+			if (!k) {
+				parse(t, &info[i]);
+				if ((p = strstr(t, "dll=")))
+					sscanf(p + 4, "%79[^\n]", dll[i]);
+				if (logfd >= 0)
+					(void)!write(logfd, t, strlen(t));
+			}
+			if ((p = strstr(t, " osc=")))
+				sscanf(p, " osc=%u %u %u %u", &o[0], &o[1], &o[2], &o[3]);
+			c[i] = (double)o[0] + o[1] + o[2] + o[3];
+			if (c[i] <= 0)
+				r = -EIO;
+		}
+		for (int i = 0; i < PTS && !r; i++)
+			chip[i][k] = 1552 * c[2] / c[i];
+	}
+	for (int i = 0; i < PTS && !r; i++) {
+		stats(chip[i], R1, &m, &e);
+		say("  set %d: counter %.1f, RAM chips %.1f MHz (+-%.1f)%s\n", pt[i], info[i].counted,
+		    m, e, i == 2 ? "  <- reference" : i < 2 ? "  <- Samsung's own step" : "  <- the overclock");
+	}
+	for (int i = 0; i < PTS && !r; i++)
+		say("  delay lines at %d: %s\n", pt[i], dll[i]);
+
+	r = proc_write("gpucap 0");
+	gpu_fix(r ? gpu_mid : gpu_top);
+	if (r)
+		say("The GPU rule stays on (%s), so the GPU runs slower.\n", strerror(-r));
+	say("2. Bandwidth, GPU and big cores together\n");
+	for (int k = 0; k < R2; k++)
+		for (int j = 0; j < PTS; j++) {
+			int i = k & 1 ? PTS - 1 - j : j;
+			cool_down(COOL, 60);
+			r = go_to(pt[i], uv);
+			if (r) {
+				say("  %d MHz refused: %s\n", pt[i], strerror(-r));
+				return r;
+			}
+			for (int b = 0; b < 3; b++) {
+				t[0] = 0;
+				bw[i][b][k] = burst(b, b ? NULL : t);
+				if (bw[i][b][k] < 0) {
+					say("  The GPU did not finish its work.\n");
+					return 3;
+				}
+				if (!b) {
+					parse(t, &info[i]);
+					info[i].gpu_mhz = gpu_get("clock");
+				}
+			}
+			int h = hottest();
+			if (h > info[i].hot)
+				info[i].hot = h;
+		}
+	for (int i = 0; i < PTS; i++) {
+		static const char *name[] = { "read", "write", "copy" };
+		say("  %d MHz (counter %.1f, GPU %d, %d C):", pt[i], info[i].counted, info[i].gpu_mhz, info[i].hot);
+		for (int b = 0; b < 3; b++) {
+			double g[R2], v, ve;
+			for (int k = 0; k < R2; k++)
+				g[k] = (bw[i][b][k] / bw[2][b][k] - 1) * 100;
+			stats(bw[i][b], R2, &v, &ve);
+			stats(g, R2, &m, &e);
+			say("  %s %.2f", name[b], v);
+			if (i != 2)
+				say(" (%+.1f%% +-%.1f)", m, e);
+		}
+		say("\n");
+	}
+	say("  Clock change against 1552: %+.1f%%, %+.1f%% and %+.1f%%\n", (pt[0] / 1552.0 - 1) * 100,
+	    (pt[1] / 1552.0 - 1) * 100, (pt[3] / 1552.0 - 1) * 100);
+	return 0;
+}
+
 static unsigned mv_arg(const char *a)
 {
 	return (unsigned)(ceil(atof(a) * 1000 / 6250 - 1e-6) * 6250);
@@ -736,6 +891,7 @@ int main(int argc, char **argv)
 {
 	const char *cmd = argc > 1 ? argv[1] : "";
 	int is_try = !strcmp(cmd, "try") && argc >= 3, is_climb = !strcmp(cmd, "climb") && argc >= 4;
+	int is_proof = !strcmp(cmd, "proof") && argc >= 3;
 	struct result stock;
 	int r;
 
@@ -744,8 +900,8 @@ int main(int argc, char **argv)
 		say("Stock.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | stock\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | stock\n");
 		return 2;
 	}
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
@@ -767,7 +923,9 @@ int main(int argc, char **argv)
 	cap_cpu();
 	gpu_find();
 	r = prepare();
-	if (!r) {
+	if (!r && is_proof) {
+		r = proof(atoi(argv[2]), argc > 3 ? mv_arg(argv[3]) : 837500);
+	} else if (!r) {
 		say("Stock 1552 MHz\n");
 		r = measure(&stock, is_climb || is_try ? 5 : 20, 0);
 		show(&stock, NULL);
