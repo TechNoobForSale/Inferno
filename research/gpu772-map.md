@@ -1,8 +1,7 @@
-# Inferno · Exynos 7420 MIF
+# GPU772 MIF map
 
-## First coordination round
-
-Codex owns orchestration and implementation. ChatGPT Web maintains the original kernel history. Gemini gathers reference material. Claude reviews engineering assumptions and will package reviewed changes. The device owner handles testing and recovery. Use the existing Brave threads and send only new evidence or a specific unresolved question.
+Written before the first test on the phone, 20 December 2025. The module and the finished kernel later confirmed the tables,
+the PLL reading and the timing selection on the running phone. For the results see [docs/findings.md](../docs/findings.md).
 
 The target is the SM-G928F zenlte rev009 running SmokkieROM V4. The preferred baseline is Insomniac Kernel Zero GPU772, a binary modification of SmokkieKERNEL v2. The project records reproducible builds from a private boot backup at patch revision d4c41648. [Provenance](https://github.com/TechNoobForSale/Insomniac-Kernel-Zero/blob/ea9540f5f9bee58c238cfd3b6df7c1b83051b74b/PROVENANCE.md) · [Validation and hashes](https://github.com/TechNoobForSale/Insomniac-Kernel-Zero/blob/ea9540f5f9bee58c238cfd3b6df7c1b83051b74b/VALIDATION.md)
 

@@ -1,0 +1,76 @@
+# Porting to other Exynos 7420 kernels
+
+Inferno patches a finished kernel image, because Zero exists only as one. With a kernel you build from source, the same
+change is much simpler. This page describes it with the names of
+[Samsung's source](https://github.com/fakemanoan/Samsung_Kernel_Sources/tree/7f951eb62e6f80d131e4a94b604423d6c055a271),
+line numbers from commit `7f951eb`.
+
+**This source version has never been compiled or run.** What ran on the phone is the binary patch in
+[kernel/mif1872/](../kernel/mif1872/), which does the same things. If they disagree, trust the patch.
+
+## 1. Tables
+
+The number of levels stays 13: level 0 is new, level 1 becomes what level 0 was, and 1464 MHz goes. Copy **every** field of the
+old level 0 to level 1, in every table that is indexed by level.
+
+| Table | New level 0 |
+|---|---|
+| `devfreq_mif_opp_list` (`exynos7420_bus.c:3313`) | `3744000/2`, 900000 µV |
+| `table_mif` (`clk-exynos7420.c:712`) | `{3744000000U, 3, 468, 0, 0}` |
+| `dfs_drex_mif_table` (`exynos7420_bus.c:3724`) | first five values `0x2B2B, 0x555A9795, 0x5942BBE0, 0x4C590447, 0x5E03`, the rest as at 1552 |
+| `dfs_phy_mif_table` (`exynos7420_bus.c:3822`) | `PHY_DVFS_CON3` = `0x08750000, 0x04000750`, the rest as at 1552 |
+
+The first five DREX values are the timings in units of 4 clocks, for **Samsung 6 and 8 Gb dies**. `lab/mif/mif_rows.h`
+computes them for any speed. RAM of other makers or with 12 Gb dies has its own tables and was never tested: disable
+level 0 there with `opp_disable()`.
+
+## 2. Delays
+
+In `exynos7_devfreq_mif_set_freq()`, between `clk_set_rate(mif_pll, …)` and the second `exynos7_devfreq_mif_preset()`
+(lines 4977 to 4980), for each of the four channels:
+
+```c
+	/* the RAM runs from the bus PLL here, the only safe moment */
+	__raw_writel(target_idx == 0 ? 0x0707 : 0, phy_base[ch] + 0x30);	/* OFFSETW, one byte per lane */
+	__raw_writel(target_idx == 0 ? 0x0303 : 0, phy_base[ch] + 0x20);	/* OFFSETR */
+```
+
+`phy_base[ch]` stands for the four PHY mappings the driver already has. **Do this nowhere else.** Changing the delays while
+the RAM runs from its own PLL gave wrong data after 100 switches.
+
+## 3. Automatic voltage (CL-DVFS)
+
+It only knows Samsung's levels. Don't start it at level 0. For 1552 MHz, pass it level 0 as before, although the speed is now level 1
+(`exynos7_bus_mif.c:148` and `154`, `exynos7420_bus.c:5144` and `5150`).
+
+## 4. Sleep
+
+The bootloader wakes the RAM at 1552 MHz. In `exynos7_devfreq_mif_suspend()` limit `devfreq->max_freq` to 1552000 and call
+`update_devfreq()` under `devfreq->lock`; in `exynos7_devfreq_mif_resume()` restore it. The suspend voltage must come from
+level 1 (`SUSPEND_LV`), and `DEVFREQ_INITIAL_FREQ` stays at 1552000.
+
+## 5. Limits
+
+- **Fused chips** (`exynos7_init_mif_table()`): where Samsung disables level 0, levels 0 and 1 have to go now. Those chips
+  were never meant for 1552 MHz.
+- **GPU** (`gpu_exynos7420.c`): `GPU_PMQOS_MIF_MAX_CLOCK` from 1464000 to 0. Change 1552000 to 1872000 in the GPU table and in
+  the RAM list of `exynos7420-atlas-cpufreq.c`, or nobody asks for the new speed.
+- **Heat** (`exynos7_devfreq_thermal_monitor()`): start `throttling` at level 5 instead of 4. Leave the refresh rates alone.
+
+## 6. Start at 1552 MHz
+
+Set `max_freq` of the devfreq device to 1552000 at probe, and raise it when Android is up. `kernel/mif1872/init.inferno.rc`
+does that 30 seconds after the boot. A phone that can't take 1872 MHz then still boots, and can be repaired from Android
+or TWRP.
+
+## Galaxy S6 and S6 edge
+
+Same chip and same driver, so the tables, the delays and the moment to change them should carry over. What has to be
+checked on the phone:
+
+1. The RAM. `dmesg` prints `LP4_SEC` and the die size early in the boot. The values above are for `LP4_SEC` with 6 or 8 Gb.
+2. The delays. The bootloader trains each phone on its own. +7/+3 is the starting point, not a promise.
+3. The kernel image. `bake.py` holds addresses of the GPU772 kernel for the SM-G928F and refuses anything else. Another
+   binary kernel needs its own addresses, [research/gpu772-map.md](../research/gpu772-map.md) shows how they were found.
+
+Then test in this order: speed held, switching, sleep. Switching finds errors that a held speed never shows.

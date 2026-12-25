@@ -40,8 +40,11 @@ static void cell_plant(char *page, int normal)
 	if (page) {
 		if (!normal && !(k++ % 7))
 			page[0x72a] &= ~0x10;
-	} else if (cell_part == 0 && cell_pat != 1 && getenv("WEAK"))
+	} else if (cell_part == 0 && cell_pat != 1 && getenv("WEAK")) {
 		((unsigned char *)chunk[1])[0x51872a] &= ~0x10;
+		for (int i = 0; i < 9 && getenv("MANY"); i++)
+			((unsigned char *)chunk[2])[0x1000 * i + 5] ^= 1;
+	}
 }
 /* eight lanes with known windows; offsets are sign and magnitude */
 static char shot_line[400];

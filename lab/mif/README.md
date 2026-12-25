@@ -78,6 +78,13 @@ RAM ran at full speed with stock delays for a moment: 7 wrong words in 100 round
 at 1856 MHz. A kernel with this overclock has to change them at the same place.
 `hop N LEVEL` (module): N switches from the top row to random lower levels and back.
 
+For the finished kernel, without the module:
+
+- `miflab kernel [MIN]`: 1552 against 1872 MHz, then switching through the kernel's own limits.
+- `miflab sleep [MIN] [MHZ]`: fills memory, goes on in the background and checks it after every sleep. Wrong bits at one single
+  address point to a bad RAM cell, not to the speed.
+- `miflab report`: the end of the log.
+
 ```sh
 make -C $OUT ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- M=$PWD modules
 python3 emu_test.py Image kallsyms.txt inferno_mif.ko

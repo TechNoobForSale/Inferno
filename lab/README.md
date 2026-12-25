@@ -4,9 +4,9 @@ Step 1 of the MIF overclock work (see `../research/mif-headroom.md`).
 
 ## What is here
 - `patch_lkmauth.py` — the one-instruction kernel change that lets GPU772 load
-  unsigned modules (lab kernel only; the final Inferno keeps the check unless
-  the owner says otherwise).
-- `inferno_probe.c` — the read-only diagnostic module source.
+  unsigned modules (the final Inferno has it too, see `../kernel/README.md`).
+- The read-only diagnostic module is in `../probe/`.
+- `mif/`: the module and tool that tried the speeds, `phy/`: a read-only dump of the RAM interface's trained delays.
 
 ## Build the lab kernel zip (reproducible)
 1. Take the published GPU772 kernel `Image` (sha256 `39522f98…56df`), e.g. from

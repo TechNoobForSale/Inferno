@@ -1,6 +1,10 @@
 # MIF headroom on the SM-G928F (Exynos 7420): what the kernel controls, and where the limit is
 
-Written 2026-12-24 by Claude for the Inferno project. Read-only analysis: nothing here has run on the phone yet.
+Written 2026-12-24 by Claude for the Inferno project. Read-only analysis from before the first test.
+
+> **What the tests changed later** (see [docs/findings.md](../docs/findings.md)): 1600 MHz was far from the end, 1920 MHz ran
+> clean. The limit is the signal delays, not the voltage. The RAM supply can be reached after all (BUCK7 of the S2MPS15). RKP
+> doesn't stop modules, and the PLL locks well above 3104 MHz.
 
 Every reference is to the Samsung source at commit `7f951eb` ([fakemanoan/Samsung_Kernel_Sources](https://github.com/fakemanoan/Samsung_Kernel_Sources/tree/7f951eb62e6f80d131e4a94b604423d6c055a271)) or to the GPU772 kernel image (SHA-256 `39522f98…56df`, offsets relative to the kernel payload, link base `0xffffffc000205000`). I checked GPU772's MIF rows byte for byte against the source rows quoted below (DREX rows 0–1 at `0x133c3c0`, PHY rows 0–1 at `0x133c700`, OPP row 0 at `0x133e800`, PLL row 0 at `0x133ae48`).
 
@@ -38,7 +42,7 @@ Samsung signs the bootloader and the SoC only boots a signed one. The only publi
 
 ## 3. The DRAM's own rating and the LPDDR4 latency bands
 
-- The phone's DRAM is Samsung LPDDR4 with 8 Gb dies (GPU772 boot log: `LP4_SEC`, `LP4_8Gb_Die`, see INFERNO.md).
+- The phone's DRAM is Samsung LPDDR4 with 8 Gb dies (GPU772 boot log: `LP4_SEC`, `LP4_8Gb_Die`, see [gpu772-map.md](gpu772-map.md)).
 - The Note 5, which shares the platform, uses [K3RG2G20BM-DGCH](https://www.techinsights.com/blog/samsung-galaxy-note-5-teardown). Samsung lists the same-generation [K4F6E304HB-MGCH](https://static6.arrow.com/aropdfconversion/817bb2c490e9336379c57fbe4dc8ce19ade99e16/pgurl_k4f6e304hb-mgchia3107.pdf) at 3200 Mbps, so the "CH" suffix means LPDDR4-3200, a 1600 MHz clock. The S6 edge+ part itself is not confirmed.
 - Samsung's LPDDR4 datasheet ([K4F6E3S4HM](https://community.nxp.com/pwmxy87654/attachments/pwmxy87654/imx-processors/188157/2/K4F6E3S4HM-MGCJ_200F_10x15_.pdf), Table 4) gives MR2 code `101b` as RL 28/32, WL 14 (set A), nWR 30, **up to 1600 MHz**. Code `110b` covers up to 1866 MHz with RL 32/36, WL 16 and nWR 34.
 - Samsung's top two rows (1552 and 1464) write MR2 = `0x2D`, which is RL code `101b` and WL code `101b`. The 1264 row writes `0x24` (code `100b`, up to 1333 MHz). The table follows the JEDEC bands exactly.

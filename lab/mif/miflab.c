@@ -425,9 +425,11 @@ static void cool_down(int target, int max_secs)
 }
 
 /*
- * This phone loses one bit now and then at Samsung's own speed, always bit 20 of the
- * word at 0x728 of some page, 1 to 0. It says nothing about a speed, so it is counted
- * apart and the test goes on.
+ * The phone this was written on has one bad RAM cell, physical address 0x859e172a bit 4.
+ * It loses its 1 now and then at Samsung's own speed too, and seen from the GPU that is
+ * bit 20 of the word at 0x728 of some page. It says nothing about a speed, so it is
+ * counted apart and the test goes on. On another phone the same place, bit and
+ * direction would be a rare coincidence.
  */
 static volatile int known;
 static uint64_t phys(const void *p);
@@ -437,7 +439,7 @@ static int known_error(uint64_t off, uint64_t want, uint64_t got)
 	if ((off & 0xfff) != 0x728 || (want ^ got) != 1 << 20 || !(want >> 20 & 1))
 		return 0;
 	known++;
-	say("  That is the known error of the stock speed (page+728, bit 20), it does not count.\n");
+	say("  That is the known bad RAM cell of the first test phone (page+728, bit 20), it does not count.\n");
 	return 1;
 }
 
@@ -1197,11 +1199,15 @@ static inline uint64_t cell_word(uint64_t i)
 	return cell_pat == 0 ? ~0ULL : cell_pat == 1 ? 0 : cell_pat == 2 ? x : ~x;
 }
 
+static int sleeping;		/* repair and go on */
+
 static void cell_wrong(uint64_t *p, uint64_t want, uint64_t got)
 {
 	uint64_t pa = phys(p);
 	pthread_mutex_lock(&bad_lock);
 	nwrong++;
+	if (sleeping)
+		*p = want;
 	if (hunting) {
 		char l[160];
 		int f = open(HITS, O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
@@ -2775,9 +2781,11 @@ static double boot_now(void)
 	return t.tv_sec + t.tv_nsec * 1e-9;
 }
 
+#define FEW	3		/* more wrong bits than this end the test */
+
 static int sleep_test(int mins, long khz)
 {
-	double t0, b0, slept = 0, longest = 0, told = 0;
+	double b0, slept = 0, longest = 0, told = 0;
 	int naps = 0, checks = 0, slow = 0, r = grab(KEEP_MB);
 
 	if (r)
@@ -2786,13 +2794,13 @@ static int sleep_test(int mins, long khz)
 	r = hold(khz);
 	if (r)
 		return r;
-	t0 = now();
+	sleeping = 1;
 	b0 = boot_now();
-	for (int pass = 0; !nwrong && boot_now() - b0 < mins * 60; pass++) {
+	for (int pass = 0; nbad <= FEW && boot_now() - b0 < mins * MINUTE; pass++) {
 		cell_pat = pass & 3;
 		cell_seed++;
 		cell_run(0);
-		for (int i = 0; i < 6 && !nwrong; i++) {
+		for (int i = 0; i < 6 && nbad <= FEW; i++) {
 			double gap = boot_now() - now(), end = now() + 5;
 			while (now() < end) {			/* stands still while the phone sleeps */
 				usleep(250000);
@@ -2808,6 +2816,9 @@ static int sleep_test(int mins, long khz)
 			usleep(300000);
 			if (freq_get("cur_freq") != khz)
 				slow++;
+#ifdef PROC_HOOKS
+			cell_plant(NULL, 0);
+#endif
 			cell_run(1);
 			checks++;
 		}
@@ -2821,10 +2832,39 @@ static int sleep_test(int mins, long khz)
 	    boot_now() - b0, naps, slept, longest, checks, nchunk * 32, slow);
 	for (int i = 0; i < nbad && i < 8; i++)
 		say("  WRONG at %09llx bit %d, was %d\n", (unsigned long long)bad[i].pa, bad[i].bit, bad[i].was);
-	say(nwrong ? "  FAILED: %lu wrong words.\n" : naps ? "  PASSED (%lu wrong)\n" :
-	    "  %lu wrong, but the phone never slept. Take the cable out and turn the screen off.\n", nwrong);
-	(void)t0;
+	if (!naps)
+		say("  The phone never slept. Take the cable out and turn the screen off.\n");
+	if (nbad == 1)
+		say("  All at ONE address. If a second run shows the same address, it is a bad RAM cell, not the speed.\n"
+		    "  Everything else was right.\n");
+	else
+		say(nbad ? "  FAILED: %lu wrong words.\n" : naps ? "  PASSED (%lu wrong)\n" : "  %lu wrong.\n", nwrong);
 	return nwrong ? 1 : 0;
+}
+
+/* the last lines of the log */
+static int report(void)
+{
+	static char b[6001];
+	int f = open(DIR_ "miflab.txt", O_RDONLY);
+	off_t size = f < 0 ? 0 : lseek(f, 0, SEEK_END);
+	if (size <= 0) {
+		say("No log yet: " DIR_ "miflab.txt\n");
+		return 1;
+	}
+	off_t from = size > 6000 ? size - 6000 : 0;
+	ssize_t n = pread(f, b, 6000, from);
+	close(f);
+	if (n <= 0)
+		return 1;
+	char *p = b;
+	b[n] = 0;
+	if (from && (p = memchr(b, '\n', n)))
+		p++;
+	else
+		p = b;
+	(void)!write(1, p, b + n - p);
+	return 0;
 }
 
 int main(int argc, char **argv)
@@ -2887,7 +2927,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (!strcmp(cmd, "report"))
-		return system("tail -n 40 " DIR_ "miflab.txt") ? 1 : 0;
+		return report();
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
 	time_t t = time(NULL);
 	char when[32];
