@@ -1748,8 +1748,17 @@ int main(int argc, char **argv)
 		show(&stock, NULL);
 		if (r)
 			say("  FAILED at stock already (%d), so it is not the overclock.\n", r);
-		else
-			r = step(atoi(argv[2]), argc > 3 ? mv_arg(argv[3]) : 900000, 60 * (mins < 1 ? 1 : mins), &stock);
+		if (!r) {
+			unsigned uv = argc > 3 ? mv_arg(argv[3]) : 900000;
+			hopping = 0;
+			say("Without switching first\n");
+			r = step(atoi(argv[2]), uv, 30, &stock);
+			hopping = 1;
+			if (!r) {
+				say("Now switching\n");
+				r = step(atoi(argv[2]), uv, 60 * (mins < 1 ? 1 : mins), &stock);
+			}
+		}
 	}
 	if (!r && is_climb)
 		for (int f = atoi(argv[2]); f <= atoi(argv[3]) && !r; f += 16)

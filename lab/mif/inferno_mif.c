@@ -47,6 +47,7 @@
 #include <linux/regulator/consumer.h>
 #include <linux/device.h>
 #include <linux/i2c.h>
+#include <linux/clk.h>
 #include <linux/mfd/samsung/core.h>
 #include <linux/mfd/samsung/s2mps15.h>
 #include <mach/apm-exynos.h>
@@ -148,7 +149,11 @@ static enum hrtimer_restart lock_guard_fn(struct hrtimer *t)
 	return HRTIMER_RESTART;
 }
 
-/* Delay offsets of the PHY's byte lanes, taken over by the next speed switch. */
+/*
+ * Delay offsets of the PHY's byte lanes. They belong to one speed: without them a
+ * fast step returns wrong data, so they must never change while the RAM runs from
+ * the MIF PLL. The kernel announces a new PLL rate exactly when it doesn't.
+ */
 #define PHY_OFFSETR	0x20
 #define PHY_OFFSETW	0x30
 #define MAX_LANE	30
@@ -156,6 +161,12 @@ static u32 lanes[8];		/* write, read */
 static bool lanes_on;
 static unsigned int read_latency = 32;
 static u32 table_shift;		/* the same for all lanes, through the PHY speed table */
+
+static struct {
+	unsigned int mhz;	/* 0 = stock rows */
+	u32 uv;
+	struct mif_row row;
+} step;
 
 static void put_lanes(bool on)
 {
@@ -169,6 +180,22 @@ static void put_lanes(bool on)
 		writel(on ? lanes[4 + i] : 0, phy[i] + PHY_OFFSETR);
 	}
 	lanes_on = on;
+}
+
+/* The PLL has its new rate, the RAM still runs at 800 MHz or less from the bus PLL. */
+static int pll_event(struct notifier_block *nb, unsigned long ev, void *v)
+{
+	if (ev == POST_RATE_CHANGE)
+		put_lanes(step.mhz * 1000 > STOCK_KHZ &&
+			  (readl(pll_con) & PLL_PMS_MASK) == PMS(3, step.mhz / 4, 0));
+	return NOTIFY_OK;
+}
+
+static struct notifier_block pll_nb = { .notifier_call = pll_event };
+
+static struct clk *mif_clk(void)
+{
+	return *(struct clk **)(VA_MIF_CLK + 8);
 }
 
 static int do_lanes(const char *s)
@@ -200,12 +227,6 @@ static struct lent {
 	struct pll_row pll;
 	u32 volt_max, drex[16], phy[24];
 } was;
-static struct {
-	unsigned int mhz;	/* 0 = stock rows */
-	u32 uv;
-	struct mif_row row;
-} step;
-
 static void lend(void)
 {
 	const struct mif_row *r = &step.row;
@@ -271,7 +292,6 @@ static void switch_level0(unsigned int mhz, const struct mif_row *r, u32 uv)
 	lend();
 	F64(D_OLD_VOLT) = 0;	/* always write the rail */
 	guard_start();
-	put_lanes(r != NULL);
 	set_freq(data, 0, 0);
 	hrtimer_cancel(&lock_guard);
 	take_back();
@@ -296,7 +316,6 @@ static int do_stock(void)
 	/* If devfreq has moved since, it already went back to stock rows. */
 	if (F64(D_CUR_FREQ) == STOCK_KHZ && step_running())
 		switch_level0(0, NULL, 0);
-	put_lanes(false);
 	applied_mhz = 0;
 	mutex_unlock(lock);
 	return 0;
@@ -318,11 +337,17 @@ static int do_set(unsigned int mhz, u32 uv)
 	if (F64(D_CUR_FREQ) != STOCK_KHZ) {
 		ret = -EAGAIN;		/* thermal or a user limit holds it lower */
 	} else {
+		if (step_running() && applied_mhz == mhz)	/* else the PLL has no news */
+			switch_level0(0, NULL, 0);
 		switch_level0(mhz, &r, uv);
 		if (no_lock) {
 			switch_level0(0, NULL, 0);
 			applied_mhz = 0;
 			ret = -EIO;
+		} else if (!lanes_on) {		/* the PLL's news didn't reach us */
+			switch_level0(0, NULL, 0);
+			applied_mhz = 0;
+			ret = -ENXIO;
 		} else {
 			applied_mhz = mhz;
 		}
@@ -361,11 +386,9 @@ static int do_hop(unsigned int n, unsigned int lowest)
 
 		dice = dice * 1103515245 + 12345;
 		level = 1 + (dice >> 16) % lowest;
-		put_lanes(false);
 		set_freq(data, level, 0);
 		hops++;
 		udelay(dice >> 8 & 127);
-		put_lanes(ours);
 		set_freq(data, 0, level);
 	}
 	hrtimer_cancel(&lock_guard);
@@ -833,6 +856,7 @@ static int __init inferno_mif_init(void)
 		remove_proc_entry("inferno_mif", NULL);
 		goto err;
 	}
+	clk_notifier_register(mif_clk(), &pll_nb);
 	register_pm_notifier(&pm_nb);
 	register_reboot_notifier(&reboot_nb);
 	return 0;
@@ -854,6 +878,7 @@ static void __exit inferno_mif_exit(void)
 	mutex_lock(&op_lock);
 	do_release();
 	mutex_unlock(&op_lock);
+	clk_notifier_unregister(mif_clk(), &pll_nb);
 	shot_free();
 	iounmap(disp_status);
 	for (i = 0; i < 8; i++)

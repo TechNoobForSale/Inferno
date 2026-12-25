@@ -198,10 +198,10 @@ static void shot_leave(void)
 {
 	int i;
 
-	for (i = sh.regs; i-- > 0;)
-		writel(sh.reg[i].old, sh.reg[i].addr);
 	mif_preset(data, SAFE_LEVEL, 1);
 	shot_mux(0);
+	for (i = sh.regs; i-- > 0;)	/* not before: the fast speed needs them */
+		writel(sh.reg[i].old, sh.reg[i].addr);
 	shot_pll(388);
 	mif_preset(data, 0, 0);
 	shot_mux(1);

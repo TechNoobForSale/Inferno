@@ -69,6 +69,8 @@ def mmio_w(uc, off, size, v, ud):
             S.setdefault('hist', []).append(S['now'] + ({k: v for k, v in regs.items() if k & 0xff0ff in (0x20020, 0x20030, 0x200b8)},))
         S['mux'] = new
     if off & 0xfffff == 0x10 and 0x10800000 <= off < 0x10c00000 and v & 0xfff00 == 0x800: S['mr2'] = v
+    if off & 0xff0ff in (0x20020, 0x20030) and v != regs.get(off, 0):       # the PHY may take new delays at once
+        assert S['mux'] == 'bus0', 'delays changed while the RAM runs at %g MHz' % pll_mhz()
     regs[off] = v
 u.mmio_map(IO + 0x10000000, 0x1000000, lambda uc, o, s, d: mmio_r(uc, o + 0x10000000, s, d), None,
            lambda uc, o, s, v, d: mmio_w(uc, o + 0x10000000, s, v, d), None)
@@ -107,7 +109,7 @@ PHYS, PSIZE = 0x40000000, 56
 PAGE0 = 0xffffffbc00000000 + (PHYS >> 12) * PSIZE              # vmemmap
 DATA_SYM = dict(cpu_online_mask=0xffffffc000ab4e00, nr_cpu_ids=HEAP + 0xe000, memstart_addr=HEAP + 0xe008, contig_page_data=HEAP + 0xe010)
 w32(HEAP + 0xe000, 8); w64(HEAP + 0xe008, PHYS); w64(r64(0xffffffc000ab4e00), 1)
-REAL = ('memcpy', 'sscanf', 'strcmp', 'find_next_bit', '__sw_hweight64')                                  # run the kernel's own
+REAL = ('clk_notifier_register', 'clk_notifier_unregister', 'memcpy', 'sscanf', 'strcmp', 'find_next_bit', '__sw_hweight64')                                  # run the kernel's own
 NC, BIG, PAGES = 0xffffff9000000000, 0xffffff9100000000, []
 u.mem_map(NC, 8 << 20); u.mem_map(BIG, 1 << 20)
 for i in range(8): u.mem_map(0xffffffc000000000 + (i << 29) + 0x18000000, 8 << 20)
@@ -245,12 +247,17 @@ def call(n):
         S['heap'] += size + 63 & ~63; u.mem_write(a, bytes(size)); return a
     if n == 'kstrdup': a = HEAP + 0x20000 + S['heap']; S['heap'] += 64; u.mem_write(a, cstr(ga(0)).encode() + b'\0'); return a
     if n == 'clk_register_clkdev': S['clk_' + cstr(ga(1))] = ga(0); return 0
+    if n == 'srcu_notifier_chain_register': S['nb'] = ga(1); return 0
+    if n == 'srcu_notifier_chain_unregister': assert S.pop('nb') == ga(1); return 0
+    if n == '__clk_notify':                                  # struct clk_notifier_data {clk, old, new}
+        nd = HEAP + 0xe200; [w64(nd + 8 * i, v) for i, v in enumerate((ga(0), ga(2), ga(3)))]
+        assert ga(0) == MIF_CLK and S['mux'] == 'bus0'; nb = S['nb']; u.reg_write(X[2], nd); return ('jump', r64(nb), nb)
     if n == 'clk_set_rate':
         return None if ga(0) == MIF_CLK else 0               # only the switching divider is modelled
     return 0
 for n in ('mutex_lock', 'mutex_unlock', '__const_udelay', 'printk', 'regulator_set_voltage', 'regulator_get_voltage',
           'clk_set_parent', 'clk_set_rate', 'clk_prepare', 'clk_unprepare', 'clk_enable', 'clk_disable',
-          'clk_prepare_lock', 'clk_prepare_unlock', 'kmem_cache_alloc_trace', '__kmalloc', 'kstrdup', 'kfree',
+          'clk_prepare_lock', 'clk_prepare_unlock', 'srcu_init_notifier_head', 'srcu_notifier_chain_register', 'srcu_notifier_chain_unregister', 'cleanup_srcu_struct', '__clk_notify', 'kmem_cache_alloc_trace', '__kmalloc', 'kstrdup', 'kfree',
           'update_devfreq', 'mod_delayed_work_on', 'exynos_ss_printk', 'pm_qos_request_active', 'clk_register_clkdev', 'samsung_clk_add_lookup', 'exynos7_devfreq_ccore_set_freq.isra.4', 'exynos7420_set_clkdiv_sclk_hpm'):
     hooks[sym[n]] = n
 def on_code(uc, addr, size, ud):
@@ -297,6 +304,7 @@ def show():
 run(sym['samsung_register_comp_pll'], PLLS, 1); MIF_CLK = S['clk_mif_pll']
 assert cstr(r64(MIF_CLK)) == 'mif_pll' and r64(PLLS) == MIF_CLK and r32(PLLS + 0x70) == 19
 w64(VA['clk'] + 8, MIF_CLK)
+w64(HEAP + 0xe300 + 0x38, 24000000); w64(MIF_CLK + 0x18, HEAP + 0xe300)      # its parent, the 24 MHz crystal
 
 tables = lambda: [bytes(u.mem_read(a, n)) for a, n in ((VA['opp'], 312), (VA['drex'] - 0x340, 0x9c0), (TAB, 456), (VA['off'], 52), (DATA + 0x11c, 4))]
 before = tables()
@@ -329,7 +337,10 @@ PF, KB = HEAP + 0xb000, HEAP + 0xc000
 L = [0x505, 0x606, 0x605, 0x586, 0x303, 0x203, 0x83, 0x304]; ON = 'lanes ' + ' '.join('%x' % x for x in L)
 assert write('lanes 1 2 3') == -22 and write(ON.replace('505', '51f')) == -22 and write(ON) == 0 and offs() == [0] * 8
 assert write('set 1808 900000') == 0 and offs() == L and 'lanes=0505/0303 0606/0203 ' in show()
-assert write('stock') == 0 and offs() == [0] * 8 and S['now'][0] == 1552
+assert r64(MIF_CLK + 0x38) == 3616000000 and write('stock') == 0 and offs() == [0] * 8 and S['now'][0] == 1552 and r64(MIF_CLK + 0x38) == 3104000000
+assert write('set 1808 900000') == 0 and write(ON.replace('505', '606')) == 0 and offs() == L         # new delays for the same speed
+assert write('set 1808 900000') == 0 and offs() == [0x606] + L[1:] and S['now'][0] == 1808 and write(ON) == 0
+assert write('set 1824 900000') == 0 and offs() == L and write('stock') == 0
 assert write('set 1808 900000') == 0 and offs() == L and write('release') == 0 and offs() == [0] * 8
 assert write('hold') == 0 and write('set 1808 900000') == 0 and offs() == [0] * 8 and write('stock') == 0
 assert write('shift 16') == -22 and write('shift 5') == 0 and write('set 1808 900000') == 0
@@ -449,14 +460,15 @@ assert S['now'] == (1552, 806250, [stock_row] * 4) and S['cl']; same()
 print('no lock at 1712:', [l for l in log if 'running' in l])
 S['lockmax'] = 2048
 
-assert write('set 1600 850000') == 0                                  # devfreq leaves by itself, returns, then stock
-run(sym['exynos7_devfreq_mif_set_freq'], DATA, 3, 0); assert S['now'][0] == 1026; w64(DATA + 0x120, 1026000)
+assert write(ON) == 0 and write('set 1600 850000') == 0 and offs() == L     # devfreq leaves by itself, returns, then stock
+run(sym['exynos7_devfreq_mif_set_freq'], DATA, 3, 0); assert S['now'][0] == 1026 and offs() == [0] * 8; w64(DATA + 0x120, 1026000)
 assert 'running=0' in show() and write('set 1616 850000') == -11
 run(sym['exynos7_devfreq_mif_set_freq'], DATA, 0, 3); assert S['now'] == (1552, 806250, [stock_row] * 4), S['now']
+assert offs() == [0] * 8
 w64(DATA + 0x120, 1552000); assert write('stock') == 0
 assert write('set 1600 850000') == 0 and S['now'][0] == 1600          # unloading goes back to stock
 run(local['pm_event'], 0, 3, 0); assert S['now'][0] == 1552 and r32(PF + 0x1a0) == 1464000 and r64(HEAT + 0x18) == CHECK
 assert write('hold') == 0 and write('set 1600 850000') == 0
 run(local['inferno_mif_exit']); assert S['now'] == (1552, 806250, [stock_row] * 4) and not held; same()
-assert not PAGES and S['unmapped'] == 8 and S['disk_put']
+assert 'nb' not in S and offs() == [0] * 8 and not PAGES and S['unmapped'] == 8 and S['disk_put']
 print('all emulator checks passed')

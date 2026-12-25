@@ -38,7 +38,13 @@ The stopped-phone tests (sweep, tune, table, levers, rltest) are blocked in mifl
 they keep CPUs, storage and display off the RAM, but not audio, modem and Wi-Fi. One
 rltest run ended in loud noise from the speaker and a power-off.
 
-`miflab hop MHZ [mV] [MIN]`: switching test, stock first, then the step.
+`miflab hop MHZ [mV] [MIN]`: switching test, stock first, then the step held for 30 s,
+then the step with switching.
+
+The delay offsets are changed by a clock notifier on mif_pll, while the RAM runs from
+the bus PLL. Up to step14 the module cleared them just before leaving the step, so the
+RAM ran at full speed with stock delays for a moment: 7 wrong words in 100 round trips
+at 1856 MHz. A kernel with this overclock has to change them at the same place.
 `hop N LEVEL` (module): N switches from the top row to random lower levels and back.
 
 ```sh
