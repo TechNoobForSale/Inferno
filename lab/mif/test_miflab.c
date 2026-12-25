@@ -25,13 +25,15 @@ static int fake_shot(const char *s)
 		{ {16,17},{20,20},{14,18},{19,19},{18,19},{17,11},{21,21},{17,18} },
 		{ {16,22},{17,23},{15,22},{16,23},{16,24},{16,24},{15,22},{18,25} },
 		{ {9,12},{9,12},{9,12},{9,12},{9,12},{9,12},{9,12},{7,12} } };
-	int f, v, p, n, off[3][8] = { 0 }, bad[2] = { 0 };
+	int f, v, p, n, off[3][8] = { 0 }, bad[2] = { 0 }, table[8] = { 0 };
 	unsigned ch, reg, mask, val;
 	const char *s0 = s;
 	if (sscanf(s, "shot %d %d %d%n", &f, &v, &p, &n) != 3) return -EINVAL;
 	for (s += n; sscanf(s, " c%u.%x:%x:%x%n", &ch, &reg, &mask, &val, &n) == 4; s += n)
 		for (int l = 0; l < 2; l++) {
-			int k = reg == 0x30 ? 0 : reg == 0x20 ? 1 : reg == 0xc8 ? 2 : -1, c = k == 2 ? (val >> 6 * l & 63) : (val >> 8 * l & 255);
+			int k = reg == 0x30 ? 0 : reg == 0x20 ? 1 : reg == 0xc8 ? 2 : -1;
+			if (reg == 0xb8) { table[ch * 2 + l] = val; continue; }
+			int c = k == 2 ? (val >> 6 * l & 63) : (val >> 8 * l & 255);
 			if (k >= 0 && k < 2 && (c & 0x7f) > 30) abort();
 			if (k >= 0) off[k][ch * 2 + l] = k == 2 ? c - 22 : c & 0x80 ? -(c & 0x7f) : c;
 		}
@@ -40,8 +42,9 @@ static int fake_shot(const char *s)
 		memset(off, 0, 2 * sizeof off[0]);
 	for (int k = 0; k < 3; k++)
 		for (int i = 0; i < 8; i++) {
-			int shrink = (f - 1552) / 64;
-			if (off[k][i] < shrink - win[k][i][0] || off[k][i] > win[k][i][1] - shrink) bad[i & 1] += 3;
+			int shrink = k < 2 ? (f - 1552) / 34 : 0, o = off[k][i];
+			if (!k) o += table[i] - (f - 1552) * 54 / 2560;	/* the drift seen on the phone */
+			if (o < shrink - win[k][i][0] || o > win[k][i][1] - shrink) bad[i & 1] += 3;
 		}
 	snprintf(shot_line, sizeof shot_line, "err=0 warm=0 lane0=%d lane1=%d dq=%04x beat=0008 in_ram=%d reading=0 passes=%d us=%d dll=2e805f07\n",
 		 bad[0], bad[1], (bad[0] ? 4 : 0) | (bad[1] ? 0x2000 : 0), bad[0] + bad[1], p * 6, 700 * (p + 4));
@@ -59,6 +62,8 @@ static int proc_write(const char *s)
 		unsigned f, v; sscanf(s, "set %u %u", &f, &v);
 		if (f == 1632) return -EIO;
 		mhz = f; uv = v;
+	} else if (!strncmp(s, "lanes ", 6)) {
+		printf("[%s]\n", s);
 	} else if (sscanf(s, "cap %u", &capped) == 1) {
 		mhz = capped ? capped / 1000 : 1552;
 	} else if (strncmp(s, "gpucap", 6) && strncmp(s, "heat", 4) && strcmp(s, "hold")) { mhz = 1552; uv = 806250; }

@@ -38,7 +38,7 @@ def cstr(a):
 
 # ---- hardware model -------------------------------------------------------
 regs, log, seq = {}, [], []
-S = dict(mux='pll', uv=806250, time=0, lockmax=1904, spin=0, locked={}, cl=True, now=None, irq=False, heap=0, heat=3)
+S = dict(mux='pll', uv=806250, time=0, lockmax=2048, spin=0, locked={}, cl=True, now=None, irq=False, heap=0, heat=3)
 PLL = 0x10570150
 def pll_mhz():
     c = regs[PLL]; return 24 * (c >> 16 & 0x3ff) / ((c >> 8 & 63) << (c & 7)) / 2
@@ -297,7 +297,7 @@ assert run(local['inferno_mif_init']) == 0, log
 assert write('set 1600 850000') < 0 and S['now'] is None            # refused without hold
 assert write('hold') == 0 and log == ['qos 1552000']
 S['cl'] = True
-for bad in ('set 1552 837500', 'set 1602 837500', 'set 1908 837500', 'set 1600 906250', 'set 1600 837000', 'set 1600 700000', 'junk'):
+for bad in ('set 1552 837500', 'set 1602 837500', 'set 2052 837500', 'set 1600 906250', 'set 1600 837000', 'set 1600 700000', 'junk'):
     assert write(bad) < 0 and S['now'] is None, bad
 stock_row = (0x23, 0x46588652, 0x4732BBE0, 0x404A0336, 0x4E03, 0x60E)
 for mhz in list(range(1556, 1905, 4)):
@@ -314,6 +314,14 @@ assert write('stock') == 0 and S['now'] == (1552, 806250, [stock_row] * 4) and S
 S['now'] = None; assert write('stock') == 0 and S['now'] is None     # nothing to do twice
 
 PF, KB = HEAP + 0xb000, HEAP + 0xc000
+# delay offsets: on with the step, gone with it
+offs = lambda: [regs.get(0x10820000 + i * 0x100000 + o, 0) for o in (0x30, 0x20) for i in range(4)]
+L = [0x505, 0x606, 0x605, 0x586, 0x303, 0x203, 0x83, 0x304]; ON = 'lanes ' + ' '.join('%x' % x for x in L)
+assert write('lanes 1 2 3') == -22 and write(ON.replace('505', '51f')) == -22 and write(ON) == 0 and offs() == [0] * 8
+assert write('set 1808 900000') == 0 and offs() == L and 'lanes=0505/0303 0606/0203 ' in show()
+assert write('stock') == 0 and offs() == [0] * 8 and S['now'][0] == 1552
+assert write('set 1808 900000') == 0 and offs() == L and write('release') == 0 and offs() == [0] * 8
+assert write('hold') == 0 and write('set 1808 900000') == 0 and offs() == [0] * 8 and write('stock') == 0
 # the GPU driver's 1464 MHz rule, off and back on
 assert write('gpucap 0') == -19
 u.mem_write(PF + 0x1a0, struct.pack('<II', 1464000, 700)); w64(0xffffffc001700c18, KB); w64(KB + 0x1d50, PF)
@@ -376,7 +384,7 @@ assert 'first pa=%x ' % S['phys'][0][0] in t
 assert shot('shot 1808 900000 9 c2.30:ff00:1400 c2.50:1000000:1000000') == 0; t = shown(); print(t)
 assert 'err=0' in t and 'passes=1 ' in t and regs[0x10a20050] == 0 and shot('shot 1808 900000 1 c2.50:ff:1') == -22
 assert shot('shot 1552 850000 1') == 0 and S['hist'][0][:3] == (1552, 850000, [stock_row] * 4)
-S['lockmax'] = 1700; x = shot('shot 1808 900000 1'); assert x == -5 and [h[0] for h in S['hist']] == [1552], (x, S['hist']); S['lockmax'] = 1904
+S['lockmax'] = 1700; x = shot('shot 1808 900000 1'); assert x == -5 and [h[0] for h in S['hist']] == [1552], (x, S['hist']); S['lockmax'] = 2048
 for i in range(4): regs[0x10890014 + i * 0x100000] = 1 << 17                 # background correction on: refuse
 assert shot('shot 1808 900000 1') == -6 and not S['hist']
 for i in range(4): regs[0x10890014 + i * 0x100000] = 0
@@ -388,7 +396,7 @@ S['lockmax'] = 1700                                                   # a PLL th
 assert write('set 1712 875000') == -5, 'no-lock step must fail'
 assert S['now'] == (1552, 806250, [stock_row] * 4) and S['cl']; same()
 print('no lock at 1712:', [l for l in log if 'running' in l])
-S['lockmax'] = 1904
+S['lockmax'] = 2048
 
 assert write('set 1600 850000') == 0                                  # devfreq leaves by itself, returns, then stock
 run(sym['exynos7_devfreq_mif_set_freq'], DATA, 3, 0); assert S['now'][0] == 1026; w64(DATA + 0x120, 1026000)

@@ -8,6 +8,9 @@
  *   miflab climb FROM TO [mV]   16 MHz at a time, stops at the first problem
  *   miflab proof MHZ [mV]       is the step real? RAM chips' own count, bandwidth
  *   miflab sweep MHZ [MHZ ...]  how far each byte lane's signal timing can move
+ *   miflab tune FROM TO [STEP]  centre every lane at each speed; try, climb and
+ *                               proof use the result from then on
+ *   miflab untune               forget it
  *   miflab stock                back to stock now
  *
  * The GPU makes the RAM traffic and checks the data, because it moves far more
@@ -664,6 +667,72 @@ static void show(const struct result *r, const struct result *s)
 		say("  the kernel lowered the RAM to %d MHz\n", r->left_at);
 }
 
+/* ---- tuned delays ----------------------------------------------------- */
+#define TUNE_FILE DIR_ "miflab.tune"
+
+struct tune {
+	int mhz, off[2][4][2];		/* write and read, channel, lane */
+};
+static struct tune tuned[32];
+static int ntuned;
+
+static unsigned lane_code(int off)
+{
+	return off >= 0 ? off : 0x80 | -off;
+}
+
+static void load_tune(void)
+{
+	FILE *f = fopen(TUNE_FILE, "r");
+	char line[256];
+	ntuned = 0;
+	while (f && ntuned < 32 && fgets(line, sizeof line, f)) {
+		struct tune *t = &tuned[ntuned];
+		int at = 0, n, k = 0;
+		if (sscanf(line, "%d%n", &t->mhz, &at) != 1)
+			continue;
+		for (; k < 16 && sscanf(line + at, "%d%n", &t->off[k / 8][k / 2 % 4][k % 2], &n) == 1; k++)
+			at += n;
+		if (k == 16 && t->mhz > 1552 && (!ntuned || t->mhz > t[-1].mhz))
+			ntuned++;
+	}
+	if (f)
+		fclose(f);
+}
+
+/* between two tuned speeds in proportion, outside them the nearest */
+static int tune_at(int mhz, struct tune *t)
+{
+	int i = 0;
+	memset(t, 0, sizeof *t);
+	if (!ntuned || mhz <= 1552)
+		return 0;
+	while (i < ntuned && tuned[i].mhz < mhz)
+		i++;
+	const struct tune *b = &tuned[i < ntuned ? i : ntuned - 1], *a = i ? &tuned[i - 1] : b;
+	double p = b->mhz > a->mhz ? (double)(mhz - a->mhz) / (b->mhz - a->mhz) : 0;
+	for (int k = 0; k < 16; k++) {
+		int x = a->off[k / 8][k / 2 % 4][k % 2], y = b->off[k / 8][k / 2 % 4][k % 2];
+		t->off[k / 8][k / 2 % 4][k % 2] = (int)lround(x + (y - x) * p);
+	}
+	t->mhz = mhz;
+	return 1;
+}
+
+static int use_tune(int mhz)
+{
+	struct tune t;
+	char c[96];
+	int n = snprintf(c, sizeof c, "lanes");
+	if (!ntuned)
+		return 0;
+	tune_at(mhz, &t);
+	for (int k = 0; k < 2; k++)
+		for (int ch = 0; ch < 4; ch++)
+			n += snprintf(c + n, sizeof c - n, " %x", lane_code(t.off[k][ch][0]) | lane_code(t.off[k][ch][1]) << 8);
+	return proc_write(c);
+}
+
 /* ---- commands --------------------------------------------------------- */
 static int take_over(void)
 {
@@ -737,10 +806,12 @@ static int step(unsigned mhz, unsigned uv, int secs, const struct result *stock)
 	struct result r;
 
 	cool_down(50, 60);
-	say("%u MHz at %.2f mV\n", mhz, uv / 1000.0);
+	say("%u MHz at %.2f mV%s\n", mhz, uv / 1000.0, ntuned ? ", tuned delays" : "");
 	sync();
 	snprintf(cmd, sizeof cmd, "set %u %u", mhz, uv);
-	int e = proc_write(cmd);
+	int e = use_tune(mhz);
+	if (!e)
+		e = proc_write(cmd);
 	if (e == -EIO) {
 		say("  The PLL did not lock at this speed. Back at stock.\n");
 		return 1;
@@ -784,7 +855,9 @@ static int go_to(int mhz, unsigned uv)
 	r = proc_write(c);
 	if (!r && mhz > 1552) {
 		snprintf(c, sizeof c, "set %d %u", mhz, uv);
-		r = proc_write(c);
+		r = use_tune(mhz);
+		if (!r)
+			r = proc_write(c);
 	}
 	return r;
 }
@@ -951,7 +1024,7 @@ static unsigned knob_code(int k, int off)
 {
 	if (knobs[k].bits == 6)
 		return 22 + off;
-	return off >= 0 ? off : 0x80 | -off;
+	return lane_code(off);
 }
 
 /* both lanes of channel ch */
@@ -1073,6 +1146,181 @@ static int sweep(int n, char **mhz)
 	return 0;
 }
 
+/* all lanes at t, but channel ch moved by a and b in one direction of traffic */
+static int tune_shot(const struct tune *t, int k, int ch, int a, int b, const char *more, struct shot *s)
+{
+	char regs[320];
+	int n = 0;
+	for (int i = 0; i < 2; i++)
+		for (int c = 0; c < 4; c++) {
+			int x = t->off[i][c][0], y = t->off[i][c][1];
+			if (i == k && (c == ch || ch < 0)) {
+				x += a;
+				y += b;
+			}
+			n += snprintf(regs + n, sizeof regs - n, " c%d.%x:ffff:%x", c, knobs[i].reg,
+				      lane_code(x) | lane_code(y) << 8);
+		}
+	if (more)
+		snprintf(regs + n, sizeof regs - n, "%s", more);
+	return run_shot(t->mhz, regs, s);
+}
+
+/* how many of n tests went wrong */
+static int tune_clean(const struct tune *t, int shift, const char *more, int n)
+{
+	struct shot s;
+	int bad = 0;
+	for (int i = 0; i < n && bad < 2; i++) {
+		int r = tune_shot(t, 0, -1, shift, shift, more, &s);
+		if (r)
+			return r;
+		bad += s.lane[0] || s.lane[1];
+	}
+	return bad;
+}
+
+/* room to both sides of t, [direction of traffic][channel][lane][down, up] */
+static int tune_room(const struct tune *t, const char *more, int room[2][4][2][2])
+{
+	struct shot s;
+	for (int k = 0; k < 2; k++)
+		for (int ch = 0; ch < 4; ch++)
+			for (int d = 0; d < 2; d++) {
+				int alive[2] = { 1, 1 };
+				for (int off = 1; alive[0] || alive[1]; off++) {
+					int v[2], bad[2] = { 1, 1 };
+					for (int l = 0; l < 2; l++) {
+						v[l] = alive[l] ? d ? off : -off : 0;
+						/* the end of what the module takes */
+						if (alive[l] && abs(t->off[k][ch][l] + v[l]) > 30) {
+							room[k][ch][l][d] = off - 1;
+							alive[l] = v[l] = 0;
+						}
+					}
+					if (!alive[0] && !alive[1])
+						break;
+					for (int again = 0; again < 2 && (bad[0] || bad[1]); again++) {
+						int r = tune_shot(t, k, ch, v[0], v[1], more, &s);
+						if (r)
+							return r;
+						bad[0] &= !!s.lane[0];
+						bad[1] &= !!s.lane[1];
+					}
+					for (int l = 0; l < 2; l++)
+						if (alive[l] && bad[l]) {
+							room[k][ch][l][d] = off - 1;
+							alive[l] = 0;
+						}
+				}
+			}
+	return 0;
+}
+
+static int tune(int from, int to, int step)
+{
+	struct tune cur = { 0 };
+	struct shot s;
+	int r, room[2][4][2][2], last = 1552;
+	FILE *f;
+
+	r = run_shot(1552, "", &s);
+	if (r)
+		return r;
+	for (int c = 0; c < 4; c++)
+		cur.off[1][c][0] = cur.off[1][c][1] = 3;	/* measured: both speeds need it */
+	f = fopen(TUNE_FILE, "w");
+	if (!f)
+		return -errno;
+	say("Per lane: delay / room on each side in steps. Channels 0 to 3, two lanes each.\n");
+	for (int mhz = from; mhz <= to; mhz += step) {
+		static const int tries[] = { 0, 2, -2, 4, -4 };
+		int shift = 0, least = 99, bad;
+		struct tune plain = { .mhz = mhz };
+
+		/* measured: 5 to 6 steps later per 256 MHz */
+		for (int c = 0; c < 8; c++)
+			cur.off[0][c / 2][c % 2] += (int)(lround((mhz - 1552) * 5.4 / 256) - lround((last - 1552) * 5.4 / 256));
+		cur.mhz = last = mhz;
+		say("%d MHz", mhz);
+		sync();
+		usleep(20000);
+		for (int i = 0; i < 5; i++) {
+			shift = tries[i];
+			bad = tune_clean(&cur, shift, NULL, 5);
+			if (bad <= 0)
+				break;
+		}
+		if (bad < 0)
+			return bad;
+		if (bad) {
+			say("  wrong data with every setting I tried, this is the end.\n");
+			break;
+		}
+		for (int c = 0; c < 8; c++)
+			cur.off[0][c / 2][c % 2] += shift;
+		r = tune_room(&cur, NULL, room);
+		if (r)
+			return r;
+		bad = tune_clean(&plain, 0, NULL, 5);
+		if (bad < 0)
+			return bad;
+		say("  (untuned: %s)\n", bad ? "wrong data" : "clean");
+		fprintf(f, "%d", mhz);
+		for (int k = 0; k < 2; k++) {
+			say(k ? "    read " : "    write");
+			for (int c = 0; c < 8; c++) {
+				int *o = &cur.off[k][c / 2][c % 2], *e = room[k][c / 2][c % 2];
+				int side = (e[0] + e[1]) / 2;
+				*o += (e[1] - e[0]) / 2;
+				if (side < least)
+					least = side;
+				say("%s %+d/%d", c % 2 ? "" : " ", *o, side);
+				fprintf(f, " %d", *o);
+			}
+			say("\n");
+		}
+		fprintf(f, "\n");
+		fflush(f);
+		fsync(fileno(f));
+		if (least < 3) {
+			say("  Less than 3 steps left, going further makes no sense.\n");
+			break;
+		}
+	}
+	fclose(f);
+
+	/* The kernel's speed table has one offset per speed. Does it do the same job? */
+	struct tune none = { .mhz = 1808 };
+	char more[128];
+	for (int d = 1; d <= 5; d++) {
+		int n = 0;
+		for (int c = 0; c < 4; c++)
+			n += snprintf(more + n, sizeof more - n, " c%d.b8:ff:%x", c, d);
+		if (d == 1)
+			say("Offset in the kernel's own table at 1808 MHz:");
+		say(" %d", d);
+		usleep(4000);
+		r = tune_clean(&none, 0, more, 3);
+		if (r < 0)
+			return r;
+		if (r) {
+			say(" wrong data, it does something else.\n");
+			return 0;
+		}
+	}
+	r = tune_room(&none, more, room);
+	if (r)
+		return r;
+	for (int k = 0; k < 2; k++) {
+		say(k ? "    read " : "\n    write");
+		for (int c = 0; c < 8; c++)
+			say("%s -%d+%d", c % 2 ? "" : " ", room[k][c / 2][c % 2][0], room[k][c / 2][c % 2][1]);
+		say("\n");
+	}
+	return 0;
+}
+
 /* The module itself looks at the display's power switch and refuses while it is on. */
 static int wait_dark(void)
 {
@@ -1107,6 +1355,7 @@ int main(int argc, char **argv)
 	const char *cmd = argc > 1 ? argv[1] : "";
 	int is_try = !strcmp(cmd, "try") && argc >= 3, is_climb = !strcmp(cmd, "climb") && argc >= 4;
 	int is_proof = !strcmp(cmd, "proof") && argc >= 3, is_sweep = !strcmp(cmd, "sweep") && argc >= 3;
+	int is_tune = !strcmp(cmd, "tune") && argc >= 4;
 	struct result stock;
 	int r;
 
@@ -1115,8 +1364,12 @@ int main(int argc, char **argv)
 		say("Stock.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | stock\n");
+	if (!strcmp(cmd, "untune")) {
+		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
+		return 0;
+	}
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | untune | stock\n");
 		return 2;
 	}
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
@@ -1135,11 +1388,13 @@ int main(int argc, char **argv)
 	signal(SIGABRT, on_signal);
 	put("/sys/power/wake_lock", "miflab");
 	find_cpus();
-	if (is_sweep) {
-		say("The screen goes dark for about a minute. Leave the phone alone.\n");
+	if (is_sweep || is_tune) {
+		say("Turn the screen off with the power button and leave the phone alone for some minutes.\n");
 		r = take_over();
 		if (!r && !(r = wait_dark()))
-			r = sweep(argc - 2, argv + 2);
+			r = is_tune ? tune(atoi(argv[2]) > 1552 ? atoi(argv[2]) : 1568, atoi(argv[3]),
+					   argc > 4 && atoi(argv[4]) >= 4 ? atoi(argv[4]) : 32) :
+				      sweep(argc - 2, argv + 2);
 		if (r)
 			say("  Stopped: %s (%d)\n", r == -EILSEQ ? "wrong data at stock speed" :
 			    r == -EHOSTDOWN ? "the screen is on" : strerror(-r), r);
@@ -1148,6 +1403,7 @@ int main(int argc, char **argv)
 		say("Back at stock.\n");
 		return r ? 1 : 0;
 	}
+	load_tune();
 	cap_cpu();
 	gpu_find();
 	r = prepare();

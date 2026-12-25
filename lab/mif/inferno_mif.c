@@ -19,6 +19,8 @@
  *                         700 MHz GPU on; "gpucap 1" puts that rule back
  *         "heat 0"        let the RAM stay fast up to its own heat level 4 instead
  *                         of 3, "heat 1" is Samsung's rule again
+ *         "lanes W0..W3 R0..R3"  write and read delay offsets per channel for the
+ *                         steps after this, hex, two byte lanes each (0x80 = minus)
  *         "shot ..."      one short test with everything else stopped, mif_shot.h
  *         "release"       stock, and let devfreq scale again
  *   read                  live registers, voltage and the counted clock
@@ -44,7 +46,7 @@
 
 #define STOCK_KHZ	1552000
 #define STOCK_PLL	3104000000UL
-#define MAX_MHZ		1904	/* typing guard, not a chip limit */
+#define MAX_MHZ		2048	/* typing guard, not a chip limit */
 #define MIN_UV		775000
 #define MAX_UV		900000	/* the PMIC node allows 1000000 */
 #define ID_MIF		3
@@ -136,6 +138,42 @@ static enum hrtimer_restart lock_guard_fn(struct hrtimer *t)
 	return HRTIMER_RESTART;
 }
 
+/* Delay offsets of the PHY's byte lanes, taken over by the next speed switch. */
+#define PHY_OFFSETR	0x20
+#define PHY_OFFSETW	0x30
+#define MAX_LANE	30
+static u32 lanes[8];		/* write, read */
+static bool lanes_on;
+
+static void put_lanes(bool on)
+{
+	void __iomem **phy = (void __iomem **)(data + D_PHY);
+	int i;
+
+	if (!on && !lanes_on)
+		return;
+	for (i = 0; i < 4; i++) {
+		writel(on ? lanes[i] : 0, phy[i] + PHY_OFFSETW);
+		writel(on ? lanes[4 + i] : 0, phy[i] + PHY_OFFSETR);
+	}
+	lanes_on = on;
+}
+
+static int do_lanes(const char *s)
+{
+	u32 v[8];
+	int i;
+
+	if (sscanf(s, "lanes %x %x %x %x %x %x %x %x", &v[0], &v[1], &v[2], &v[3],
+		   &v[4], &v[5], &v[6], &v[7]) != 8)
+		return -EINVAL;
+	for (i = 0; i < 8; i++)
+		if (v[i] >> 16 || (v[i] & 0x7f) > MAX_LANE || (v[i] >> 8 & 0x7f) > MAX_LANE)
+			return -EINVAL;
+	memcpy(lanes, v, sizeof(lanes));
+	return 0;
+}
+
 /* The Zero kernel subtracts a per level undervolt; undo it so uv is final. */
 static u64 opp_uv_for(u32 uv)
 {
@@ -183,6 +221,7 @@ static void switch_level0(unsigned int mhz, const struct mif_row *r, u32 uv)
 	no_lock = false;
 	guard_last = 0;
 	hrtimer_start(&lock_guard, ktime_set(0, NSEC_PER_MSEC), HRTIMER_MODE_REL);
+	put_lanes(r != NULL);
 	set_freq(data, 0, 0);
 	hrtimer_cancel(&lock_guard);
 
@@ -213,6 +252,7 @@ static int do_stock(void)
 	/* If devfreq has moved since, it already went back to stock rows. */
 	if (F64(D_CUR_FREQ) == STOCK_KHZ && step_running())
 		switch_level0(0, NULL, 0);
+	put_lanes(false);
 	applied_mhz = 0;
 	mutex_unlock(lock);
 	return 0;
@@ -358,6 +398,7 @@ static int do_heat_rule(bool off)
 static void do_release(void)
 {
 	do_stock();
+	memset(lanes, 0, sizeof(lanes));
 	do_gpu_rule(false);
 	do_heat_rule(false);
 	if (capped) {
@@ -437,7 +478,13 @@ static int mif_show(struct seq_file *m, void *unused)
 	seq_printf(m, "gpu_rule=%s heat_rule=%s heat_level=%u\n",
 		   gpu_rule_off ? "off" : "on", heat_rule_off ? "moved" : "stock",
 		   heat_level());
-	seq_puts(m, "dll=");	/* PHY delay line: control, lock value in 16:8 */
+	seq_puts(m, "lanes=");
+	for (i = 0; i < 4; i++) {
+		void __iomem *p = ((void __iomem **)(data + D_PHY))[i];
+
+		seq_printf(m, "%04x/%04x ", readl(p + PHY_OFFSETW), readl(p + PHY_OFFSETR));
+	}
+	seq_puts(m, "\ndll=");	/* PHY delay line: control, lock value in 16:8 */
 	for (i = 0; i < 4; i++) {
 		void __iomem *p = ((void __iomem **)(data + D_PHY))[i];
 
@@ -466,6 +513,8 @@ static ssize_t mif_write(struct file *f, const char __user *ub, size_t n,
 	mutex_lock(&op_lock);
 	if (!strncmp(buf, "hold", 4))
 		ret = do_hold();
+	else if (!strncmp(buf, "lanes ", 6))
+		ret = do_lanes(buf);
 	else if (!strncmp(buf, "shot ", 5))
 		ret = do_shot(buf);
 	else if (!strncmp(buf, "stock", 5))

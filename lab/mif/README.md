@@ -12,6 +12,9 @@
 - `mif_shot.h`, `miflab sweep MHZ ...`: how far each byte lane's delays can move at
   a speed. All CPUs are stopped, the screen is off and only uncached test memory is
   used while the RAM runs on the timing under test.
+- `miflab tune FROM TO`: the bootloader trains the write delays at 1552 MHz. At 1808
+  all lanes are 5 to 6 steps too early, which is what limited the speed. This
+  centres each lane per speed; `try`, `climb` and `proof` then use the result.
 - `test_rows.c`: timing rows against the JEDEC minimums and Samsung's 1552 row.
 - `emu_test.py`: runs the built module against the real GPU772 `Image`.
 - `test_miflab.c`: the tool with a fake kernel side and a planted wrong bit.
