@@ -407,10 +407,11 @@ assert write('gpucap 0') == 0
 # the RAM heat rule: the kernel's own check runs, with the limit moved from level 4 to 5
 HEAT, CHECK = 0xffffffc001542758, sym['exynos7_devfreq_thermal_monitor']
 w64(HEAT + 0x18, CHECK); w32(HEAT + 0x98, 500); w64(HEAT + 0xa0, 1552000); w64(DATA + 8, HEAP + 0xd000)
-def poll(level):
+def poll(level, full=False):
     S['heat'] = level; del log[:]; run(r64(HEAT + 0x18), HEAT); assert not held; same()
     assert [r32(HEAT + 0x78 + 4 * i) for i in range(8)] == [level] * 8
-    ref = {3: 0xc005d, 4: 0x6002e, 5: 0x30017, 6: 0x30017}[level]                 # refresh always follows the chips
+    ref = {1: 0x300174, 2: 0x1800ba, 3: 0xc005d, 4: 0x6002e, 5: 0x30017, 6: 0x30017}[level]   # follows the chips
+    if full: ref = min(ref, 0xc005d)
     assert all(regs[0x10800030 + i * 0x100000] == ref for i in range(4)), regs[0x10800030]
     return r64(HEAT + 0xa0)
 assert [poll(x) for x in (3, 4, 3)] == [1552000, 1464000, 1552000]               # Samsung's rule
@@ -420,7 +421,13 @@ poll(5); assert poll(5) == 1464000 and poll(6) == 1464000                       
 poll(4); assert poll(4) == 1552000 and poll(3) == 1552000                        # and back
 assert write('heat 1') == 0 and r64(HEAT + 0x18) == CHECK and S['flush'] == 2
 assert [poll(x) for x in (4, 3)] == [1464000, 1552000]
-assert write('heat 0') == 0
+# refresh never slower than normal, on its own and together with the heat rule
+assert [poll(x) for x in (1, 2)] == [1552000] * 2 and write('refresh 1') == 0 and 'heat_rule=stock' in show()
+assert [poll(x, True) for x in (1, 2, 3, 4, 3)] == [1552000] * 3 + [1464000, 1552000] and 'refresh=000c005d 000c005d' in show()
+assert write('heat 0') == 0 and [poll(x, True) for x in (2, 4, 1)] == [1552000] * 3
+assert write('refresh 0') == 0 and [poll(x) for x in (2, 4, 1)] == [1552000] * 3 and write('refresh 1') == 0
+assert write('heat 1') == 0 and poll(2, True) == 1552000 and write('refresh 0') == 0 and r64(HEAT + 0x18) == CHECK and poll(2) == 1552000
+poll(3); assert write('heat 0') == 0
 # holding one of Samsung's lower levels
 assert write('cap 1552000') == -22 and write('cap 100') == -22
 def QOS(v):

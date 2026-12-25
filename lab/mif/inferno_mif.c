@@ -20,6 +20,8 @@
  *                         700 MHz GPU on; "gpucap 1" puts that rule back
  *         "heat 0"        let the RAM stay fast up to its own heat level 4 instead
  *                         of 3, "heat 1" is Samsung's rule again
+ *         "refresh 1"     never refresh the RAM slower than normal, which the kernel
+ *                         does while it is cool; "refresh 0" is Samsung's rule again
  *         "lanes W0..W3 R0..R3"  write and read delay offsets per channel for the
  *                         steps after this, hex, two byte lanes each (0x80 = minus)
  *         "shift N"       the same offset for all lanes, through the kernel's table
@@ -121,7 +123,7 @@ static set_freq_t set_freq;
 static DEFINE_MUTEX(op_lock);
 static union { struct pm_qos_request req; char pad[512]; } qos;
 static union { struct pm_qos_request req; char pad[512]; } cap_qos;
-static bool held, capped, gpu_rule_off, heat_rule_off;
+static bool held, capped, gpu_rule_off, heat_rule_off, refresh_full;
 static struct file *keeper;	/* miflab keeps this open while it works */
 static unsigned int applied_mhz;	/* 0 = stock */
 static unsigned int hops;
@@ -643,32 +645,60 @@ static u32 heat_level(void)
  */
 static work_func_t heat_check;
 
+/*
+ * Up to level 2 the same check refreshes the RAM two or four times less often.
+ * "refresh 1" keeps it at the normal rate then. More often than that stays.
+ */
+#define DREX_REFRESH	0x30
+#define REFRESH_NORMAL	0x000c005d
+#define REFRESH_HALF	0x001800ba
+#define REFRESH_QUARTER	0x00300174
+
+static void full_refresh(void)
+{
+	struct mutex *lock = (struct mutex *)(data + D_LOCK);
+	int ch;
+
+	mutex_lock(lock);
+	for (ch = 0; ch < 4; ch++) {
+		void __iomem *r = ((void __iomem **)(data + D_DREX))[ch] + DREX_REFRESH;
+		u32 v = readl(r);
+
+		if (v == REFRESH_HALF || v == REFRESH_QUARTER)
+			writel(REFRESH_NORMAL, r);
+	}
+	mutex_unlock(lock);
+}
+
 static void heat_check_moved(struct work_struct *work)
 {
-	bool lift = !capped && heat_level() <= 4;
+	bool lift = heat_rule_off && !capped && heat_level() <= 4;
 
 	if (lift)
 		opp[1].khz = STOCK_KHZ;
 	heat_check(work);
 	if (lift)
 		opp[1].khz = 1464000;
+	if (refresh_full)
+		full_refresh();
 }
 
-static int do_heat_rule(bool off)
+static int do_heat_rule(bool off, bool full)
 {
 	struct delayed_work *w = (struct delayed_work *)VA_HEAT;
 
-	if (off == heat_rule_off)
+	if (off == heat_rule_off && full == refresh_full)
 		return 0;
-	if (off) {
+	if (!heat_rule_off && !refresh_full) {
 		heat_check = (work_func_t)kallsyms_lookup_name("exynos7_devfreq_thermal_monitor");
 		if (!heat_check || w->work.func != heat_check)
 			return -ENODEV;
 		w->work.func = heat_check_moved;
-	} else {
+	} else if (!off && !full) {
 		w->work.func = heat_check;
 	}
 	heat_rule_off = off;
+	refresh_full = full;
 	flush_delayed_work(w);	/* takes effect now; none of our code still runs */
 	return 0;
 }
@@ -682,7 +712,7 @@ static void do_release(void)
 	read_latency = 32;
 	do_ram_uv(0);
 	do_gpu_rule(false);
-	do_heat_rule(false);
+	do_heat_rule(false, false);
 	if (capped) {
 		pm_qos_remove_request(&cap_qos.req);
 		capped = false;
@@ -763,7 +793,10 @@ static int mif_show(struct seq_file *m, void *unused)
 	seq_printf(m, "gpu_rule=%s heat_rule=%s heat_level=%u\n",
 		   gpu_rule_off ? "off" : "on", heat_rule_off ? "moved" : "stock",
 		   heat_level());
-	seq_puts(m, "lanes=");
+	seq_puts(m, "refresh=");
+	for (i = 0; i < 4; i++)
+		seq_printf(m, "%08x ", readl(((void __iomem **)(data + D_DREX))[i] + DREX_REFRESH));
+	seq_puts(m, "\nlanes=");
 	for (i = 0; i < 4; i++) {
 		void __iomem *p = ((void __iomem **)(data + D_PHY))[i];
 
@@ -830,7 +863,9 @@ static ssize_t mif_write(struct file *f, const char __user *ub, size_t n,
 	else if (!strncmp(buf, "stock", 5))
 		ret = do_stock();
 	else if (sscanf(buf, "heat %u", &mhz) == 1)
-		ret = do_heat_rule(!mhz);
+		ret = do_heat_rule(!mhz, refresh_full);
+	else if (sscanf(buf, "refresh %u", &mhz) == 1)
+		ret = do_heat_rule(heat_rule_off, mhz);
 	else if (sscanf(buf, "cap %u", &mhz) == 1)
 		ret = do_cap(mhz);
 	else if (sscanf(buf, "gpucap %u", &mhz) == 1)

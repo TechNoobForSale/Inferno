@@ -6,6 +6,7 @@
 #include <string.h>
 static unsigned mhz = 1552, uv = 806250;
 static unsigned capped, rl = 32, ram = 1100000;
+static int moved[4];
 static int proc_write(const char *);
 static int proc_read(char *, int);
 static int proc_read_file(const char *, char *, int);
@@ -14,7 +15,14 @@ static int keep_open(void) { return 0; }
 #include <stdint.h>
 static int64_t plant(unsigned, uint64_t *);
 #define TEST_ROUND plant
+static void cell_plant(void);
 #include "miflab.c"
+/* one cell that loses its 1 now and then while refreshed slowly */
+static void cell_plant(void)
+{
+	if (cell_part == 0 && cell_pat != 1 && getenv("WEAK"))
+		((unsigned char *)chunk[1])[0x51872a] &= ~0x10;
+}
 /* eight lanes with known windows; offsets are sign and magnitude */
 static char shot_line[400];
 /* most lines fail 2 steps after the lane's weakest; ch2 line 15 loses 3 steps before all others upwards */
@@ -99,6 +107,7 @@ static int proc_write(const char *s)
 		if (!ram) ram = 1100000;
 		return 0;
 	} else if (!strncmp(s, "vref ", 5)) {
+		int c, n; sscanf(s, "vref %d %d", &c, &n); moved[c] = getenv("NOVREF") ? 0 : n;
 		printf("[%s]\n", s);
 	} else if (!strncmp(s, "lanes ", 6)) {
 		printf("[%s]\n", s);
@@ -120,8 +129,11 @@ static int64_t plant(unsigned round, uint64_t *bytes)
 }
 static int proc_read(char *b, int n)
 {
-	return snprintf(b, n, "step=%u running=%d held=1 devfreq_khz=1552000\npll_con=0 pll_khz=%u\nvdd_mif_uv=%u\nvdd_mem_uv=1100000 vdd_mem_stock_uv=1100000 rl=32\nmr14=0f/10 11/4d 0f/0f 0f/0f\ngpu_rule=on\ndll=%s\ncounted_khz=%u 0 0 0 0 0 0 0\n",
+	int f = mhz > 1552;
+	return snprintf(b, n, "step=%u running=%d held=1 devfreq_khz=1552000\npll_con=0 pll_khz=%u\nvdd_mif_uv=%u\nvdd_mem_uv=1100000 vdd_mem_stock_uv=1100000 rl=32\nmr14=%02x/%02x %02x/%02x %02x/%02x %02x/%02x\nheat_level=2 refresh=001800ba 001800ba \ngpu_rule=on\ndll=%s\ncounted_khz=%u 0 0 0 0 0 0 0\n",
 			mhz == 1552 ? 0 : mhz, mhz != 1552, mhz * 1000, uv,
+			16 + f * moved[0], 16 + f * moved[0], 16 + f * moved[1], 16 + f * moved[1],
+			16 + f * moved[2], 16 + f * moved[2], 16 + f * moved[3], 16 + f * moved[3],
 			mhz > 1552 ? "10100070/2e805b07 10100070/2e005b07 10100070/2f005d07 10100070/30005d07 " :
 			"10100070/2e805f07 10100070/2e005d07 10100070/2f005f07 10100070/30006007 ", mhz * 500);
 }
