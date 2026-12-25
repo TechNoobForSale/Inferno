@@ -355,8 +355,10 @@ static u32 count_khz(void __iomem *base)
  */
 #define DIRECT_CMD	0x10
 #define MR_STATUS	0x54
-#define MRR(n)		(0x09000000 | (n) << 10)
-#define MRW(n, v)	((n) << 10 | (v) << 2)
+/* register number: low three bits in 12:10, the rest from bit 16 (MR22 = 0x21800) */
+#define MR(n)		(((n) & 7) << 10 | ((n) >> 3) << 16)
+#define MRR(n)		(0x09000000 | MR(n))
+#define MRW(n, v)	(MR(n) | (v) << 2)
 #define MPC(op)		(0x03000000 | (op) << 2)
 #define OSC_START	0x4b
 #define OSC_STOP	0x4d

@@ -58,18 +58,20 @@ def mmio_r(uc, off, size, ud):
     if off & 0xfffff == 0x54 and 0x10800000 <= off < 0x10c00000: return MR['out'][(off >> 20) - 0x108]
     return regs.get(off, 0)
 def direct(ch, v):
-    kind, mr = v >> 24, v >> 10 & 0x3f
+    kind, mr = v >> 24, v >> 10 & 7 | (v >> 16 & 7) << 3
+    assert mr in {0: (2, 11, 13, 22, 23), 3: (0, 1), 9: (4, 18, 19)}[kind], (hex(v), mr)    # nothing else may be touched
     assert not regs.get(0x10890014 + ch * 0x100000, 0) & 0x10020000 or v in (0x09001000, 0x09101000) or kind == 0
     if kind == 3:
         op = v >> 2 & 0xff
         if op == 0x4b: MR['start'][ch], MR['stop'][ch] = S['time'], None
         elif op == 0x4d: assert MR['mr23'][ch] == 0, 'stop with automatic stop set'; MR['stop'][ch] = S['time']
         else: raise AssertionError('unknown MPC')
-    elif kind == 9 and mr in (18, 19):
+    elif kind == 9 and mr == 4: MR['out'][ch] = 1
+    elif kind == 9:
         n = MR['mr23'][ch]; ns = ((S['time'] if MR['stop'][ch] is None else MR['stop'][ch]) - MR['start'][ch]) * 1000
         if n: ns = min(ns, {0: n * 16, 1: 2048, 2: 4096, 3: 8192}[n >> 6] / S['khz_mhz']() * 1000)
         c = int(ns * 1.1) & 0xffff; MR['out'][ch] = c >> 8 if mr == 19 else c & 255
-    elif kind == 0 and mr == 23: MR['mr23'][ch] = v >> 2 & 0xff
+    elif mr == 23: MR['mr23'][ch] = v >> 2 & 0xff
 def mmio_w(uc, off, size, v, ud):
     if off & 0xff0fffff == 0x10000010 and 0x10800000 <= off < 0x10c00000: direct((off >> 20) - 0x108, v)
     if off == PLL:

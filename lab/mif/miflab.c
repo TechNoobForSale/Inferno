@@ -90,14 +90,9 @@ static int proc_read(char *b, int size)
 
 static int load_module(void)
 {
-	char b[LIVE];
-	if (proc_read(b, sizeof b) > 0) {
-		if (strstr(b, "osc_mode="))
-			return 0;
-		/* an older build is loaded: replace it */
-		if (syscall(SYS_delete_module, "inferno_mif", O_NONBLOCK))
-			return -errno;
-	}
+	/* always start from the file, so an older build can't stay loaded */
+	if (!access(PROC, F_OK) && syscall(SYS_delete_module, "inferno_mif", O_NONBLOCK))
+		return -errno;
 	int f = open(DIR_ "inferno_mif.ko", O_RDONLY | O_CLOEXEC);
 	if (f < 0)
 		return -errno;
@@ -138,7 +133,8 @@ static long get_num(const char *path)
 #define CPU_CAP	1200000
 /*
  * From 700 MHz the GPU driver limits the RAM to 1464 MHz (GPU_PMQOS_MIF_MAX_CLOCK),
- * and it only lifts that when the GPU powers down. So stay below for the whole run.
+ * and it only lifts that when the GPU powers down. Stay below until the module
+ * has switched that rule off, and in the long error test, to keep cool.
  */
 #define GPU_WARM	600
 #define DEVFREQ	"/sys/class/devfreq/exynos7-devfreq-mif/"
@@ -251,6 +247,7 @@ static int cpu_order[MAXT], ncpu, nbig;
 static char *buf[MAXT];
 static size_t buf_size;
 static int gpu_ok;
+static int gpu_full;	/* the 1464 MHz rule is off, so full GPU clock is fine */
 static volatile int phase;	/* bandwidth: 0 warm up, 1 counts, 2 over */
 static volatile int stop_all, finish, rest;
 
@@ -568,10 +565,12 @@ static int measure(struct result *r, int secs, int step)
 
 	memset(r, 0, sizeof *r);
 	r->level = ram_level();
+	gpu_fix(gpu_full ? gpu_top : gpu_mid);
 	r->rd = bandwidth(0, live);
 	r->gpu_mhz = gpu_ok ? gpu_get("clock") : 0;
 	r->wr = bandwidth(1, NULL);
 	r->cp = bandwidth(2, NULL);
+	gpu_fix(gpu_mid);
 	pthread_create(&th[0], NULL, lat_thread, &r->ns);
 	pthread_join(th[0], NULL);
 	parse(live, r);
@@ -679,6 +678,10 @@ static int prepare(void)
 		    "limits the RAM (MIF) speed.\n", strerror(-r));
 		return r;
 	}
+	r = proc_write("gpucap 0");
+	gpu_full = !r;
+	if (r)
+		say("The GPU rule stays on (%s), so the GPU runs slower.\n", strerror(-r));
 	/* this kernel is older than MemAvailable */
 	long avail = 0, kb;
 	char line[128];
@@ -787,7 +790,8 @@ static int proof(int mhz, unsigned uv)
 	const int pt[PTS] = { 1264, 1464, 1552, mhz };
 	double chip[PTS][R1], bw[PTS][3][R2], m, e;
 	struct result info[PTS] = { 0 };
-	char t[LIVE], dll[PTS][80] = { "" };
+	char t[LIVE];
+	double line[PTS][R1], raw[PTS] = { 0 };
 	int r = 0;
 
 	say("1. The clock that the RAM chips count themselves\n");
@@ -808,10 +812,18 @@ static int proof(int mhz, unsigned uv)
 				break;
 			}
 			proc_read(t, sizeof t);
+			line[i][k] = 0;
+			if ((p = strstr(t, "dll=")))
+				p += 4;
+			for (int ch = 0; ch < 4 && p; ch++) {
+				unsigned a = 0, b = 0;
+				sscanf(p, "%x/%x", &a, &b);
+				line[i][k] += (b >> 8 & 0x1ff) / 4.0;
+				if ((p = strchr(p, ' ')))
+					p++;
+			}
 			if (!k) {
 				parse(t, &info[i]);
-				if ((p = strstr(t, "dll=")))
-					sscanf(p + 4, "%79[^\n]", dll[i]);
 				if (logfd >= 0)
 					(void)!write(logfd, t, strlen(t));
 			}
@@ -820,22 +832,35 @@ static int proof(int mhz, unsigned uv)
 			c[i] = (double)o[0] + o[1] + o[2] + o[3];
 			if (c[i] <= 0)
 				r = -EIO;
+			raw[i] += c[i] / R1 / 64;
 		}
 		for (int i = 0; i < PTS && !r; i++)
 			chip[i][k] = 1552 * c[2] / c[i];
 	}
-	for (int i = 0; i < PTS && !r; i++) {
-		stats(chip[i], R1, &m, &e);
-		say("  set %d: counter %.1f, RAM chips %.1f MHz (+-%.1f)%s\n", pt[i], info[i].counted,
-		    m, e, i == 2 ? "  <- reference" : i < 2 ? "  <- Samsung's own step" : "  <- the overclock");
+	/* 1264 is Samsung's and real, so an unchanged count there means no live count */
+	if (!r && fabs(raw[0] / raw[2] - 1) < 0.05)
+		say("  No live count (always %.1f), so this part proves nothing.\n", raw[2]);
+	else
+		for (int i = 0; i < PTS && !r; i++) {
+			stats(chip[i], R1, &m, &e);
+			say("  set %d: counter %.1f, RAM chips %.1f MHz (+-%.1f), count %.1f%s\n", pt[i],
+			    info[i].counted, m, e, raw[i], i == 2 ? "  <- reference" :
+			    i < 2 ? "  <- Samsung's own step" : "  <- the overclock");
+		}
+	if (!r) {
+		say("  Delay line (one clock pulse, shorter = faster; the voltage counts too):\n");
+		for (int i = 0; i < PTS; i++) {
+			double g[R1];
+			for (int k = 0; k < R1; k++)
+				g[k] = line[2][k] > 0 ? (line[i][k] / line[2][k] - 1) * 100 : 0;
+			stats(line[i], R1, &m, &e);
+			say("  %d MHz at %.2f mV: %.2f", pt[i], info[i].mv, m);
+			stats(g, R1, &m, &e);
+			say(i == 2 ? "\n" : " (%+.1f%% +-%.1f)\n", m, e);
+		}
 	}
-	for (int i = 0; i < PTS && !r; i++)
-		say("  delay lines at %d: %s\n", pt[i], dll[i]);
 
-	r = proc_write("gpucap 0");
-	gpu_fix(r ? gpu_mid : gpu_top);
-	if (r)
-		say("The GPU rule stays on (%s), so the GPU runs slower.\n", strerror(-r));
+	gpu_fix(gpu_full ? gpu_top : gpu_mid);
 	say("2. Bandwidth, GPU and big cores together\n");
 	for (int k = 0; k < R2; k++)
 		for (int j = 0; j < PTS; j++) {
