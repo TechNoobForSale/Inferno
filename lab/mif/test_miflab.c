@@ -37,7 +37,10 @@ static int fake_shot(const char *s)
 			if (k >= 0 && k < 2 && (c & 0x7f) > 30) abort();
 			if (k >= 0) off[k][ch * 2 + l] = k == 2 ? c - 22 : c & 0x80 ? -(c & 0x7f) : c;
 		}
+	int rl36 = !!strstr(s0, "d11:2008b8"), good = strstr(s0, "d4:4e04") != 0;
+	for (; sscanf(s, " %*c%u:%x%n", &reg, &val, &n) == 2; s += n) ;
 	if (*s) return -EINVAL;
+	if (rl36 && !good) bad[0] += 648;
 	if (!strstr(s0, ".50:1000000:1000000") && getenv("NEEDS_RESYNC"))
 		memset(off, 0, 2 * sizeof off[0]);
 	for (int k = 0; k < 3; k++)
@@ -49,8 +52,8 @@ static int fake_shot(const char *s)
 	/* the RAM's own limit: 1920, 60 MHz more with latency 36, 20 more with 1150 mV */
 	int over = f - 1920 - (rl == 36 ? 60 : 0) - (ram == 1150000 ? 20 : 0);
 	if (over > 0 && getenv("LIMIT") && rand() % 100 < over) bad[1] += over;
-	snprintf(shot_line, sizeof shot_line, "err=0 warm=0 lane0=%d lane1=%d dq=%04x beat=0008 in_ram=%d reading=0 passes=%d us=%d dll=2e805f07\n",
-		 bad[0], bad[1], (bad[0] ? 4 : 0) | (bad[1] ? 0x2000 : 0), bad[0] + bad[1], p * 6, 700 * (p + 4));
+	snprintf(shot_line, sizeof shot_line, "err=0 warm=0 lane0=%d lane1=%d dq=%04x beat=0008 in_ram=%d reading=0 passes=%d us=%d dll=2e805f07 disp=0\nlate=%d,0 early=0,0 other=0,0 of 40000 words\n",
+		 bad[0], bad[1], (bad[0] ? 4 : 0) | (bad[1] ? 0x2000 : 0), bad[0] + bad[1], p * 6, 700 * (p + 4), bad[0]);
 	return 0;
 }
 static int proc_read_file(const char *path, char *b, int n)

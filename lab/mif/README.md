@@ -25,7 +25,9 @@
 
 Read latency 36: the field sits in DREX_TimingData, DREX_Train_Timing, PHY_DVFS_CON1
 and the MR2 command; the encoding follows from Samsung's rows (RL 6 to 32). Write
-latency stays 14, WL 16 is not in any of their rows.
+latency stays 14, WL 16 is not in any of their rows. On the phone (1552 MHz) the
+chips accept it, but one byte lane of the PHY captures 4 clocks late. `miflab rltest`
+tries the remaining fields; until then miflab refuses `rl36` with Android running.
 
 RAM supply: the phone's device tree leaves out BUCK7 of the S2MPS15. In
 `exynos7420-espresso7420.dts` it is `vdd_mem`, 900 to 1300 mV. The module only

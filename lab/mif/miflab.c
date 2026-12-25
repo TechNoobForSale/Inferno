@@ -12,6 +12,7 @@
  *                               proof use the result from then on
  *   miflab table                does the kernel's own speed table offer that shift?
  *   miflab untune               forget it
+ *   miflab rltest [N]           why read latency 36 fails at 1552 MHz, from variant N on
  *   miflab levers FROM TO       what moves the limit: read latency, the RAM's own
  *                               voltage or the controller's? Android is stopped
  *                               during every test, so wrong data harms nothing
@@ -1028,6 +1029,7 @@ static int shot_uv = 900000;
 struct shot {
 	int err;
 	unsigned warm, lane[2], dq, beat, in_ram, reading, passes, us, dll;
+	unsigned late[2], early[2], other[2], seen;
 };
 
 static const struct knob {
@@ -1067,6 +1069,10 @@ static int run_shot(int mhz, const char *regs, struct shot *s)
 		   &s->err, &s->warm, &s->lane[0], &s->lane[1], &s->dq, &s->beat,
 		   &s->in_ram, &s->reading, &s->passes, &s->us, &s->dll) != 11)
 		return -EPROTO;
+	char *p = strstr(t, "late=");
+	if (p)
+		sscanf(p, "late=%u,%u early=%u,%u other=%u,%u of %u", &s->late[0], &s->late[1],
+		       &s->early[0], &s->early[1], &s->other[0], &s->other[1], &s->seen);
 	return s->err ? s->err : s->warm ? -EILSEQ : 0;
 }
 
@@ -1397,9 +1403,8 @@ static int levers(int from, int to)
 {
 	enum { TESTS = 10, RAM_UV = 1150000, CTRL_UV = 950000 };
 	struct { const char *name; int rl, use; unsigned ram, uv; } set[] = {
-		{ "all three", 36, 1, RAM_UV, CTRL_UV },
+		{ "both voltages", 32, 1, RAM_UV, CTRL_UV },
 		{ "as before", 32, 1, 0, 900000 },
-		{ "read latency 36", 36, 1, 0, 900000 },
 		{ "RAM 1150 mV", 32, 1, RAM_UV, 900000 },
 		{ "controller 950 mV", 32, 1, 0, CTRL_UV },
 	};
@@ -1423,11 +1428,11 @@ static int levers(int from, int to)
 	r = set_levers(32, RAM_UV);
 	if (r) {
 		say("I leave the RAM voltage alone (%s).\n", strerror(-r));
-		set[0].name = "latency + controller";
-		set[0].ram = set[3].use = 0;
+		set[0].use = set[2].use = 0;
 	}
 	/* at stock speed first, where every setting has to work */
-	for (int i = 0; i < SETS; i++) {
+	for (int i = SETS - 1; i >= 0; i--) {	/* both together only if each is fine */
+		int bad = 0;
 		if (!set[i].use)
 			continue;
 		if ((r = set_levers(set[i].rl, set[i].ram)))
@@ -1436,17 +1441,16 @@ static int levers(int from, int to)
 		for (int k = 0; k < 5; k++) {
 			if ((r = run_shot(1552, "", &s)))
 				return r;
-			if (s.lane[0] || s.lane[1]) {
-				say("1552 MHz with %s gives wrong data, so that setting is not right. Please send me this.\n", set[i].name);
-				return 0;
-			}
+			bad += s.lane[0] || s.lane[1];
 		}
+		say("1552 MHz, %s: %s\n", set[i].name, bad ? "wrong data, I leave it out" : "clean");
+		if (bad)
+			set[i].use = set[0].use = 0;
 	}
-	say("All settings are clean at 1552 MHz.\n");
 	sweep_passes = 8;
 	for (int mhz = from; mhz <= to; mhz += 32) {
 		struct tune t0;
-		int wrong_all = 0;
+		int wrong_all = TESTS;
 		tune_at(mhz, &t0);
 		say("%d MHz\n", mhz);
 		sync();
@@ -1487,13 +1491,74 @@ static int levers(int from, int to)
 				    best_wrong, TESTS, best, best_mb, best_shift);
 			else
 				say(" clean, %u MB (write delay %+d)\n", best_mb, best_shift);
-			if (!i)
+			if (best_wrong < wrong_all)
 				wrong_all = best_wrong;
 		}
 		if (wrong_all == TESTS) {
-			say("Even everything together fails every time, so this is the end.\n");
+			say("Every setting fails every time, so this is the end.\n");
 			break;
 		}
+	}
+	return 0;
+}
+
+/*
+ * Read latency 36 at 1552 MHz: some lanes deliver what belongs 4 clocks later.
+ * Changes one more field at a time. dN and pN are words of Samsung's speed rows,
+ * see mif_rows.h. The number is on the screen before each try, for a freeze.
+ */
+static int rltest(int from)
+{
+#define RL36 " d2:4732bbe4 d11:2008b8"
+#define TR36 " d6:319ba15a"
+#define PH36 " p4:2400b000 p5:2400b0"
+	static const struct { const char *name, *words; } v[] = {
+		{ "Samsung's 32", "" },
+		{ "28, same rule", " d2:4732bbdc d11:2008b0 d6:319ba13a p4:1c00b000 p5:1c00b0" },
+		{ "36, as last time", RL36 TR36 PH36 },
+		{ "36, fetch 4", RL36 TR36 PH36 " d4:4e04" },
+		{ "36, fetch 5", RL36 TR36 PH36 " d4:4e05" },
+		{ "36, training of 32", RL36 PH36 },
+		{ "36, training + 1", RL36 " d6:319ba16a" PH36 },
+		{ "36, PHY field A", RL36 TR36 " p4:2400a000 p5:2400a0" },
+		{ "36, PHY field C", RL36 TR36 " p4:2400c000 p5:2400c0" },
+		{ "36, PHY field 7", RL36 TR36 " p4:24007000 p5:240070" },
+		{ "36, PHY 32 + field F", RL36 TR36 " p4:2000f000 p5:2000f0" },
+		{ "36, PHY 35", RL36 TR36 " p4:2300b000 p5:2300b0" },
+		{ "36, PHY 34", RL36 TR36 " p4:2200b000 p5:2200b0" },
+		{ "36, PHY 33", RL36 TR36 " p4:2100b000 p5:2100b0" },
+		{ "36, PHY 32", RL36 TR36 },
+		{ "36, CON5 6", RL36 TR36 PH36 " p20:80600000 p21:40060000" },
+		{ "36, CON5 8", RL36 TR36 PH36 " p20:80800000 p21:40080000" },
+	};
+	struct shot s;
+	int r, n = sizeof v / sizeof *v;
+
+	sweep_passes = 4;
+	say("Of 1000 words read: too late / too early / otherwise wrong, for lane a and b.\n");
+	for (int i = from; i < n; i++) {
+		double k[6] = { 0 }, seen = 0;
+		int wrong = 0;
+		say("%2d %-21s", i, v[i].name);
+		sync();
+		usleep(20000);
+		for (int j = 0; j < 6; j++) {
+			r = run_shot(1552, v[i].words, &s);
+			if (r)
+				return r;
+			wrong += s.lane[0] || s.lane[1];
+			seen += s.seen / 1000.0;
+			for (int l = 0; l < 2; l++) {
+				k[l] += s.late[l];
+				k[2 + l] += s.early[l];
+				k[4 + l] += s.other[l];
+			}
+		}
+		if (!wrong)
+			say(" CLEAN\n");
+		else
+			say(" %d of 6 wrong, a %.1f/%.1f/%.1f b %.1f/%.1f/%.1f\n", wrong, k[0] / (seen + 1e-9), k[2] / (seen + 1e-9),
+			    k[4] / (seen + 1e-9), k[1] / (seen + 1e-9), k[3] / (seen + 1e-9), k[5] / (seen + 1e-9));
 	}
 	return 0;
 }
@@ -1547,10 +1612,15 @@ int main(int argc, char **argv)
 		i--;
 	}
 
+	if (opt_rl == 36) {
+		say("Read latency 36 gives wrong data so far, see rltest. Not with Android running.\n");
+		return 2;
+	}
 	const char *cmd = argc > 1 ? argv[1] : "";
 	int is_try = !strcmp(cmd, "try") && argc >= 3, is_climb = !strcmp(cmd, "climb") && argc >= 4;
 	int is_proof = !strcmp(cmd, "proof") && argc >= 3, is_sweep = !strcmp(cmd, "sweep") && argc >= 3;
 	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
+	int is_rl = !strcmp(cmd, "rltest");
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
@@ -1564,8 +1634,8 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | untune | stock\n   options: rl36 ram=mV mv=mV\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | untune | stock\n   options: rl36 ram=mV mv=mV\n");
 		return 2;
 	}
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
@@ -1584,11 +1654,11 @@ int main(int argc, char **argv)
 	signal(SIGABRT, on_signal);
 	put("/sys/power/wake_lock", "miflab");
 	find_cpus();
-	if (is_sweep || is_tune || is_table || is_levers) {
+	if (is_sweep || is_tune || is_table || is_levers || is_rl) {
 		say("Turn the screen off with the power button and leave the phone alone for some minutes.\n");
 		r = take_over();
 		if (!r && !(r = wait_dark()))
-			r = is_levers ? levers(atoi(argv[2]), atoi(argv[3])) :
+			r = is_rl ? rltest(argc > 2 ? atoi(argv[2]) : 0) : is_levers ? levers(atoi(argv[2]), atoi(argv[3])) :
 			    is_table ? kernel_table() : is_tune ? tune(atoi(argv[2]) > 1552 ? atoi(argv[2]) : 1568, atoi(argv[3]),
 					   argc > 4 && atoi(argv[4]) >= 4 ? atoi(argv[4]) : 32) :
 				      sweep(argc - 2, argv + 2);

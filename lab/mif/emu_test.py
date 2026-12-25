@@ -394,6 +394,8 @@ assert write('cap 0') == 0 and write('set 1600 850000') == 0 and write('stock') 
 # ---- one short test with everything stopped --------------------------------
 def bad_read(uc, acc, addr, size, val, ud):
     """byte lane 1 of channel 2 reads wrong data (right when read again) once its delay moves by 10 or more"""
+    if S['mux'] == 'pll' and S.get('late') and regs[0x10800038] & 63 == 36:             # lane a gets what belongs 8 beats on
+        x = bytearray(u.mem_read(addr, 8)); x[::2] = u.mem_read(addr + 16, 8)[::2]; u.mem_write(addr, bytes(x)); return
     if S['mux'] != 'pll' or S['now'][0] == 1552: return
     w = regs.get(0x10a20030, 0) >> 8 & 0xff
     if w >= 20 and not addr & 1: u.mem_write(addr, b'\xaa' * 8); return              # everything wrong
@@ -418,6 +420,7 @@ assert ph[0x10a20030] == 0x900 and ph[0x10920020] == 0x85
 assert 'err=0 warm=0 lane0=0 lane1=0' in t and 'passes=2 ' in t
 assert len(PAGES) == 128 and len({p >> 29 for p in S['phys'][0]}) == 8
 assert shot('shot 1808 900000 1 c2.30:ff00:a00') == 0; t = shown(); print(t)
+assert 'late=0,0 early=0,0 other=0,64 of 32768 words' in t
 assert 'err=0 warm=0 lane0=0 lane1=64 dq=0400 beat=0001 in_ram=0 reading=64' in t
 assert 'first pa=%x ' % S['phys'][0][0] in t
 assert shot('shot 1808 900000 9 c2.30:ff00:1400 c2.50:1000000:1000000') == 0; t = shown(); print(t)
@@ -428,6 +431,10 @@ for f in (1552, 1936):
     assert shot('shot %d 900000 2' % f) == 0 and 'err=0 warm=0 lane0=0' in shown()
     assert S['hist'][0][0] == f and [x[2] & 63 for x in S['hist'][0][2]] == [36] * 4 and rl() == stock_rl
 assert write('rl 32') == 0
+S['mr2'] = 0; assert shot('shot 1552 900000 2 d2:4732bbe4 d11:2008b8 p5:2400b0') == 0 and S['hist'][0][2][0][2] == 0x4732bbe4 and rl() == stock_rl
+S['late'] = 1; assert shot('shot 1552 900000 1 d2:4732bbe4') == 0; t = shown(); print(t); S['late'] = 0
+assert int(re.search(r'late=(\d+),0 early=0,0', t)[1]) > 20
+assert [shot('shot 1552 900000 2 ' + x) for x in ('d5:0', 'd11:2108b8', 'p6:0', 'q4:0', 'd2')] == [-22] * 5
 S['lockmax'] = 1700; x = shot('shot 1808 900000 1'); assert x == -5 and [h[0] for h in S['hist']] == [1552], (x, S['hist']); S['lockmax'] = 2048
 for i in range(4): regs[0x10890014 + i * 0x100000] = 1 << 17                 # background correction on: refuse
 assert shot('shot 1808 900000 1') == -6 and not S['hist']

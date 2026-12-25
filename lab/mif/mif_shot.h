@@ -11,6 +11,7 @@
  * speed is reached and left inside that stop: Android never runs on it.
  *
  *   write "shot MHZ UV PASSES [cCHANNEL.REG:MASK:VALUE ...]"   (hex, PHY regs)
+ *   " dN:VALUE" and " pN:VALUE" replace words of the DREX and PHY speed rows
  *   read  /proc/inferno_shot
  */
 #include <linux/stop_machine.h>
@@ -32,6 +33,7 @@
 #define SHOT_WORDS	(SZ_256K / 8)	/* per pass */
 #define SHOT_REGS	24
 #define SHOT_DISKS	4
+#define SHOT_WORDS_MAX	8
 
 struct shot_reg {
 	void __iomem *addr;
@@ -44,13 +46,15 @@ struct shot_tally {
 	u32 dq, beat;		/* which data lines, which beats of 16 */
 	u32 in_ram, reading;	/* wrong again when read again, or right then */
 	u32 passes;
+	u32 seen, late[2], early[2], other[2];	/* words whose lane belongs 8 beats on or back */
 	u64 want, got, pa;	/* the first one */
 };
 
 static struct {
 	/* read by all, written while the RAM runs stock */
-	int regs;
+	int regs, words;
 	struct shot_reg reg[SHOT_REGS];
+	struct { u32 *at, val; } word[SHOT_WORDS_MAX];
 	unsigned int mhz;
 	unsigned int passes;
 	struct mif_row row;
@@ -92,7 +96,7 @@ static noinline void shot_pass(int slot, u32 n, struct shot_tally *t)
 	const u64 seed = (n + 1) * 0x9e3779b97f4a7c15ULL ^ (u64)slot << 56;
 	const int kind = n % 3;
 	u64 *m = shot_mem[slot] + (n & 3) * SHOT_WORDS;
-	u64 x = seed;
+	u64 x = seed, back[2] = { 0, 0 };
 	int i;
 
 	for (i = 0; i < SHOT_WORDS; i += 2) {
@@ -105,10 +109,26 @@ static noinline void shot_pass(int slot, u32 n, struct shot_tally *t)
 	x = seed;
 	for (i = 0; i < SHOT_WORDS; i++) {
 		u64 want = shot_word(&x, kind, i), got = m[i], d = got ^ want;
+		u64 before = back[i & 1], y = x, after;
 		int k;
 
+		back[i & 1] = want;
 		if (likely(!d))
 			continue;
+		shot_word(&y, kind, i + 1);
+		after = shot_word(&y, kind, i + 2);
+		for (k = 0; k < 2; k++) {
+			u64 lane = 0x00ff00ff00ff00ffULL << k * 8;
+
+			if (!(d & lane))
+				continue;
+			if (!((got ^ after) & lane))
+				t->late[k]++;
+			else if (i > 1 && !((got ^ before) & lane))
+				t->early[k]++;
+			else
+				t->other[k]++;
+		}
 		if (!t->dq) {
 			t->want = want;
 			t->got = got;
@@ -125,11 +145,14 @@ static noinline void shot_pass(int slot, u32 n, struct shot_tally *t)
 			t->reading++;
 		else
 			t->in_ram++;
-		if (t->lane[0] + t->lane[1] > 200) {
+		if (t->lane[0] + t->lane[1] > 2000) {
+			t->seen += i;
 			sh.over = 1;
 			break;
 		}
 	}
+	if (i == SHOT_WORDS)
+		t->seen += i;
 	t->passes++;
 }
 
@@ -217,6 +240,8 @@ static int shot_enter(void)
 	step.uv = 0;
 	step.row = sh.row;
 	lend();
+	for (i = 0; i < sh.words; i++)
+		*sh.word[i].at = sh.word[i].val;
 	mif_preset(data, 0, 0);
 	take_back();
 	for (i = 0; i < sh.regs; i++) {
@@ -417,18 +442,40 @@ static bool shot_reg_ok(u32 off)
 	return false;
 }
 
+/* words of the speed rows that matter for latencies */
+static u32 *shot_word_at(char table, unsigned int n, u32 val)
+{
+	if (table == 'd' && (n <= 4 || n == 6 || (n == 11 && (val & ~0xff) == 0x00200800)))
+		return drex_row + n;
+	if (table == 'p' && (n == 4 || n == 5 || n == 20 || n == 21))
+		return phy_row + n;
+	return NULL;
+}
+
 static int do_shot(const char *s)
 {
 	struct mutex *lock = (struct mutex *)(data + D_LOCK);
 	unsigned int uv, ch, off;
 	int used = 0, ret;
 
-	sh.regs = 0;
+	sh.regs = sh.words = 0;
 	if (sscanf(s, "shot %u %u %u%n", &sh.mhz, &uv, &sh.passes, &used) < 3)
 		return -EINVAL;
 	for (s += used; *s == ' '; s += used) {
 		struct shot_reg *r = &sh.reg[sh.regs];
+		char table;
+		u32 val;
 
+		if (s[1] == 'd' || s[1] == 'p') {
+			if (sh.words == SHOT_WORDS_MAX ||
+			    sscanf(s, " %c%u:%x%n", &table, &off, &val, &used) < 3)
+				return -EINVAL;
+			sh.word[sh.words].at = shot_word_at(table, off, val);
+			sh.word[sh.words].val = val;
+			if (!sh.word[sh.words++].at)
+				return -EINVAL;
+			continue;
+		}
 		if (sh.regs == SHOT_REGS)
 			return -EINVAL;
 		if (sscanf(s, " c%u.%x:%x:%x%n", &ch, &off, &r->mask, &r->val, &used) < 4 ||
@@ -457,7 +504,7 @@ static int do_shot(const char *s)
 static int shot_show(struct seq_file *m, void *unused)
 {
 	struct shot_tally a, *t;
-	int i, first = -1;
+	int i, k, first = -1;
 
 	mutex_lock(&op_lock);
 	memset(&a, 0, sizeof(a));
@@ -470,12 +517,20 @@ static int shot_show(struct seq_file *m, void *unused)
 		a.in_ram += t->in_ram;
 		a.reading += t->reading;
 		a.passes += t->passes;
+		a.seen += t->seen;
+		for (k = 0; k < 2; k++) {
+			a.late[k] += t->late[k];
+			a.early[k] += t->early[k];
+			a.other[k] += t->other[k];
+		}
 		if (t->dq && first < 0)
 			first = i;
 	}
 	seq_printf(m, "err=%d warm=%u lane0=%u lane1=%u dq=%04x beat=%04x in_ram=%u reading=%u passes=%u us=%u dll=%08x disp=%x\n",
 		   sh.err, sh.warm_bad, a.lane[0], a.lane[1], a.dq, a.beat,
 		   a.in_ram, a.reading, a.passes, sh.us, sh.dll, sh.disp);
+	seq_printf(m, "late=%u,%u early=%u,%u other=%u,%u of %u words\n", a.late[0], a.late[1],
+		   a.early[0], a.early[1], a.other[0], a.other[1], a.seen);
 	if (first >= 0)
 		seq_printf(m, "first pa=%lx want=%016lx got=%016lx\n",
 			   (unsigned long)sh.t[first].pa, (unsigned long)sh.t[first].want,
