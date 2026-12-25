@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Bakes the 1872 MHz RAM step into the GPU772 kernel image.
+"""Bakes the 1856 MHz RAM step into the GPU772 kernel image.
 
 usage: bake.py [--capped] Image Image.out kallsyms.txt LLVM_BIN_DIR [w0 w1 w2 w3 r0 r1 r2 r3]
 
---capped starts at 1552 MHz at most, until somebody writes 1872000 to
+--capped starts at 1552 MHz at most, until somebody writes 1856000 to
 /sys/class/devfreq/exynos7-devfreq-mif/max_freq. For the first tests on a phone.
 
-The last eight are the PHY delay offsets at 1872 MHz, write then read, one hex word
+The last eight are the PHY delay offsets at the new speed, write then read, one hex word
 per channel, low byte = lines 0-7. The default is one value for every lane.
 Every place is compared with what Samsung or the Zero kernel had there before it
 changes, so any other image is refused.
@@ -15,7 +15,7 @@ import hashlib, os, struct, subprocess, sys, tempfile
 
 BASE = 0xffffffc000205000
 CAVE, CAVE_END = 0xffffffc00020f340, 0xffffffc00020f800
-FAST, OLD, GONE = 1872, 1552, 1464
+FAST, OLD, GONE = 1856, 1552, 1464
 UV = 900000
 
 argv = [x for x in sys.argv[1:] if x != '--capped']
@@ -116,7 +116,7 @@ ext = {n: sym[n] for n in NAMES}
 ext.update(mif_data=0xffffffc001a36648, saved_max=0xffffffc001540564)
 with tempfile.TemporaryDirectory() as d:
     R = lambda *c: subprocess.run([os.path.join(llvm, c[0]), *c[1:]], check=True, capture_output=True, text=True).stdout
-    R('clang', '-target', 'aarch64-linux-gnu', '-c', '-DLANES=' + ','.join('%#x' % x for x in lanes), here + '/cave.S', '-o', d + '/c.o')
+    R('clang', '-target', 'aarch64-linux-gnu', '-c', '-DFAST_KHZ=%d' % (FAST * 1000), '-DLANES=' + ','.join('%#x' % x for x in lanes), here + '/cave.S', '-o', d + '/c.o')
     R('ld.lld', '-Ttext=%#x' % CAVE, '-e', '%#x' % CAVE, *['--defsym=%s=%#x' % x for x in ext.items()], d + '/c.o', '-o', d + '/c.elf')
     R('llvm-objcopy', '-O', 'binary', '-j', '.text', d + '/c.elf', d + '/c.bin')
     code = open(d + '/c.bin', 'rb').read()

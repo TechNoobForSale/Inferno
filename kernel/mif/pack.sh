@@ -1,6 +1,6 @@
 #!/bin/bash
 # Puts a baked Image into the AnyKernel3 zip of the lab kernel (device tree, tools and installer stay).
-# --autostart adds the start script that allows 1872 MHz 30 seconds after the boot: for a --capped Image, the
+# --autostart adds the start script that allows 1856 MHz 30 seconds after the boot: for a --capped Image, the
 # release. Without it a --capped Image stays at 1552 MHz until somebody raises the limit by hand, for tests.
 # --block ADDRESS keeps the kernel off the 4 KB page of a bad RAM cell (block_page.py): for one phone, never a release.
 # usage: pack.sh [--autostart] [--block ADDRESS] Inferno-MIFLAB-G928F-GPU772.zip Image "kernel name" out.zip

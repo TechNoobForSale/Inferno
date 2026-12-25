@@ -6,7 +6,7 @@ change is much simpler. This page describes it with the names of
 line numbers from commit `7f951eb`.
 
 **This source version has never been compiled or run.** What ran on the phone is the binary patch in
-[kernel/mif1872/](../kernel/mif1872/), which does the same things. If they disagree, trust the patch.
+[kernel/mif/](../kernel/mif/), which does the same things. If they disagree, trust the patch.
 
 ## 1. Tables
 
@@ -64,7 +64,7 @@ level 1 (`SUSPEND_LV`), and `DEVFREQ_INITIAL_FREQ` stays at 1552000.
 
 ## 6. Start at 1552 MHz
 
-Set `max_freq` of the devfreq device to 1552000 at probe, and raise it when Android is up. `kernel/mif1872/init.inferno.rc`
+Set `max_freq` of the devfreq device to 1552000 at probe, and raise it when Android is up. `kernel/mif/init.inferno.rc`
 does that 30 seconds after the boot. A phone that can't take 1872 MHz then still boots, and can be repaired from Android
 or TWRP.
 

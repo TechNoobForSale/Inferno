@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs the baked kernel's own RAM code in the emulator of lab/mif/emu_test.py.
 
-usage: emu_bake.py Image.1872 kallsyms.txt inferno_mif.ko [w0 .. r3]    (the module is only loaded, never run)
+usage: emu_bake.py Image.inferno kallsyms.txt inferno_mif.ko [w0 .. r3]    (the module is only loaded, never run)
 """
 import os, random, struct, subprocess, sys, tempfile
 here = os.path.dirname(os.path.abspath(__file__)); lab = here + '/../../lab/mif/'
@@ -10,17 +10,17 @@ exec(open(lab + 'emu_test.py').read().split('# ---- the scenarios')[0])
 
 # ---- what probe would have left behind ------------------------------------
 FREQ = [r64(VA['opp'] + 24 * i + 8) for i in range(13)]
-assert FREQ[:4] == [1872000, 1552000, 1264000, 1026000] and [r64(VA['opp'] + 24 * i) for i in range(13)] == list(range(13))
-VOLT = [900000, 837500, 756250, 700000, 662500] + [650000] * 8          # 1872 isn't in Samsung's voltage table and keeps its own
+TOP = FREQ[0]; assert TOP in (1856000, 1872000) and FREQ[1:4] == [1552000, 1264000, 1026000] and [r64(VA['opp'] + 24 * i) for i in range(13)] == list(range(13))
+VOLT = [900000, 837500, 756250, 700000, 662500] + [650000] * 8          # the new speed isn't in Samsung's voltage table and keeps its own
 for i in range(13): w64(VA['opp'] + 24 * i + 16, 900000)                 # as in the image, before the driver starts
 w32(VA['off'], 0); w32(VA['off'] + 4, 31250)                            # the owner's undervolt at 1552
 w32(DATA + 0x11c, 900000); w64(DATA + 0x120, 1552000)
 DF, PROFILE, GOV, DEV, REQ = HEAP + 0xd000, HEAP + 0xd800, HEAP + 0xd900, HEAP + 0xda00, HEAP + 0xdb00
 w64(DATA, DEV); w64(DATA + 8, DF); w64(DF + 0x38, DEV); w64(DF + 0x2b0, PROFILE); w64(DF + 0x2b8, GOV)
-w64(DF + 0x350, 1552000); w64(DF + 0x360, 100000); assert r64(0xffffffc001547b90) in (1552000, 1872000); w64(DF + 0x368, 1872000)
+w64(DF + 0x350, 1552000); w64(DF + 0x360, 100000); assert r64(0xffffffc001547b90) in (1552000, TOP); w64(DF + 0x368, TOP)
 w64(PROFILE + 0x10, sym['exynos7_devfreq_mif_target']); w64(GOV + 0x20, stub('governor'))
 HEAT = 0xffffffc001542758; w64(HEAT + 0xa0, 0); w32(HEAT + 0x98, 500)
-want = {'gov': 1872000}; off_opps = set(); cl = []; bts = []; order = []
+want = {'gov': TOP}; off_opps = set(); cl = []; bts = []; order = []
 
 base_call = call
 def call(n):
@@ -81,13 +81,13 @@ def check(lv):
 
 # ---- the row is the one the tests on the phone ran with -------------------
 with tempfile.TemporaryDirectory() as d:
-    open(d + '/r.c', 'w').write('#include <stdio.h>\n#include "%s"\nint main(void){struct mif_row r; if (mif_make_row(1872, 32, &r)) return 1;'
-        'printf("%%u %%u %%u %%u %%u %%u %%u %%u %%u %%u %%u", r.rfcpb, r.row, r.data, r.power, r.fetch, r.con3_set1, r.con3_set0, r.train, r.mr2, r.con1_set1, r.con1_set0);}' % (os.path.abspath(lab) + '/mif_rows.h'))
+    open(d + '/r.c', 'w').write('#include <stdio.h>\n#include "%s"\nint main(void){struct mif_row r; if (mif_make_row(%d, 32, &r)) return 1;'
+        'printf("%%u %%u %%u %%u %%u %%u %%u %%u %%u %%u %%u", r.rfcpb, r.row, r.data, r.power, r.fetch, r.con3_set1, r.con3_set0, r.train, r.mr2, r.con1_set1, r.con1_set0);}' % (os.path.abspath(lab) + '/mif_rows.h', TOP // 1000))
     subprocess.run(['gcc', '-o', d + '/r', d + '/r.c'], check=True)
     R = [int(x) for x in subprocess.run([d + '/r'], check=True, capture_output=True, text=True).stdout.split()]
 D = [r32(VA['drex'] + 4 * i) for i in range(16)]; P = [r32(VA['phy'] + 4 * i) for i in range(24)]
 assert D[:5] == R[:5] and P[12:14] == R[5:7] and D[11] == R[8] and P[4:6] == R[9:11], ([hex(x) for x in D], [hex(x) for x in R])
-print('row 1872 ', ' '.join('%x' % x for x in D[:5]))
+print('row', TOP // 1000, ' '.join('%x' % x for x in D[:5]))
 
 # ---- every switch between two levels, both ways ---------------------------
 seen = {}; cur = 1
@@ -117,15 +117,15 @@ def update():
     assert not held; f = r64(DF + 0x350); cur = FREQ.index(f); assert r64(DATA + 0x120) == f; check(cur); return f
 def ask(f): want['gov'] = f; return update()
 S['cl'] = True
-assert ask(1872000) == 1872000 and cl == [('stop', 0)] and not S['cl']
+assert ask(TOP) == TOP and cl == [('stop', 0)] and not S['cl']
 assert ask(1552000) == 1552000 and cl == [('stop', 0), 'start'] and S['cl']
 assert ask(1264000) == 1264000 and cl == [('stop', 2), 'start']
-assert ask(1872000) == 1872000 and cl == [('stop', 0)] and not S['cl']
+assert ask(TOP) == TOP and cl == [('stop', 0)] and not S['cl']
 assert ask(1464000) == 1552000                                           # an old limit or request for 1464
-assert ask(2 ** 32 - 1) == 1872000
+assert ask(2 ** 32 - 1) == TOP
 assert bts and max(bts) <= 12
 # somebody caps it at 1552 (devfreq max_freq), then lifts it
-w64(DF + 0x368, 1552000); assert update() == 1552000; w64(DF + 0x368, 1872000); assert update() == 1872000
+w64(DF + 0x368, 1552000); assert update() == 1552000; w64(DF + 0x368, TOP); assert update() == TOP
 
 # ---- the heat rule: level 4 stays fast with Samsung's double refresh, 5 is limited ----
 def poll(level):
@@ -135,29 +135,29 @@ def poll(level):
     ref = {1: 0x300174, 2: 0x1800ba, 3: 0xc005d, 4: 0x6002e, 5: 0x30017, 6: 0x30017}[level]
     assert all(regs[0x10800030 + i * 0x100000] == ref for i in range(4)), (level, hex(regs[0x10800030]))
     return r64(HEAT + 0xa0), r64(DATA + 0x120)
-assert [poll(x) for x in (1, 3, 4, 5, 6, 5, 4, 3)] == [(1872000,) * 2] * 3 + [(1552000,) * 2] * 3 + [(1872000,) * 2] * 2
+assert [poll(x) for x in (1, 3, 4, 5, 6, 5, 4, 3)] == [(TOP,) * 2] * 3 + [(1552000,) * 2] * 3 + [(TOP,) * 2] * 2
 
 # ---- sleep: at 1552 with its full voltage, and nothing gets it back up before resume ----
 SUSP, RESU = sym['exynos7_devfreq_mif_suspend'], sym['exynos7_devfreq_mif_resume']
 w64(HEAP + 0xdc00, 100000); w64(DEV + 0x98, HEAP + 0xdc00)
-for owner_max in (1872000, 1552000, 1264000, 0, 2 ** 40):
-    want['others'] = 1872000; w64(DF + 0x368, owner_max); f = ask(1872000); up = min(owner_max or 1872000, 1872000); assert f == up
+for owner_max in (TOP, 1552000, 1264000, 0, 2 ** 40):
+    want['others'] = TOP; w64(DF + 0x368, owner_max); f = ask(TOP); up = min(owner_max or TOP, TOP); assert f == up
     poll(2); assert run(SUSP, DEV) == 0 and not held
     low = min(up, 1552000); assert r64(DATA + 0x120) == low and offs() == [0] * 8 and S['now'][0] * 1000 == low and S['qos'] == 1552000
     cur = FREQ.index(low); assert S['uv'] == 837500 and regs[0x10800030] == 0xc005d                         # no undervolt in sleep
     S['asleep'] = True
-    assert ask(1872000) == low and poll(3)[1] == low and poll(5)[1] == low and ask(2 ** 32 - 1) == low and poll(3)[1] == low
+    assert ask(TOP) == low and poll(3)[1] == low and poll(5)[1] == low and ask(2 ** 32 - 1) == low and poll(3)[1] == low
     S['asleep'] = False; assert run(RESU, DEV) == 0 and not held and S['qos'] == 100000
-    assert r64(DF + 0x368) == (owner_max if owner_max <= 1872000 else 1872000) and r64(DATA + 0x120) == up; cur = FREQ.index(up); S['asleep'] = up == low; check(cur); S['asleep'] = False      # same speed: sleep's voltage stays until the next switch, as in Samsung's kernel
-# somebody locks it to 1872 as minimum and maximum: still 1552 in sleep
-w64(DF + 0x368, 1872000); want['others'] = 0; ask(1872000); w64(DF + 0x360, 1872000); assert run(SUSP, DEV) == 0 and r64(DATA + 0x120) == 1552000
-S['asleep'] = True; assert ask(100000) == 1552000 and ask(1872000) == 1552000; S['asleep'] = False
-assert run(RESU, DEV) == 0 and r64(DATA + 0x120) == 1872000; cur = 0; w64(DF + 0x360, 100000)
+    assert r64(DF + 0x368) == (owner_max if owner_max <= TOP else TOP) and r64(DATA + 0x120) == up; cur = FREQ.index(up); S['asleep'] = up == low; check(cur); S['asleep'] = False      # same speed: sleep's voltage stays until the next switch, as in Samsung's kernel
+# somebody locks it to the new speed as minimum and maximum: still 1552 in sleep
+w64(DF + 0x368, TOP); want['others'] = 0; ask(TOP); w64(DF + 0x360, TOP); assert run(SUSP, DEV) == 0 and r64(DATA + 0x120) == 1552000
+S['asleep'] = True; assert ask(100000) == 1552000 and ask(TOP) == 1552000; S['asleep'] = False
+assert run(RESU, DEV) == 0 and r64(DATA + 0x120) == TOP; cur = 0; w64(DF + 0x360, 100000)
 print('limits, heat and sleep passed')
 
-# ---- cold phone: +37.5 mV, never above 900 mV, voltage control off only at 1872 ----
+# ---- cold phone: +37.5 mV, never above 900 mV, voltage control off only at the new speed ----
 NB = DATA + 0x50
-for f in (1872000, 1552000, 1264000):
+for f in (TOP, 1552000, 1264000):
     ask(f); lv = FREQ.index(f)
     for cold in (1, 0):
         w32(HEAP + 0xdd00, cold); del cl[:]; S['cl'] = None; before = S['uv']
@@ -176,7 +176,7 @@ def boot(fuse, maker=1, density=2):
     assert u.reg_read(UC_ARM64_REG_PC) == 0xffffffc000844cec and u.reg_read(UC_ARM64_REG_SP) == SP
     return sorted(off_opps, reverse=True)
 assert boot(0) == [348000]                                               # as before: 348 MHz is always off
-assert boot(1) == boot(3) == [1872000, 1552000, 348000]                  # fused for less than 1552
-assert boot(0, maker=0) == boot(0, density=3) == [1872000, 348000]       # memory without a row for 1872
+assert boot(1) == boot(3) == [TOP, 1552000, 348000]                  # fused for less than 1552
+assert boot(0, maker=0) == boot(0, density=3) == [TOP, 348000]       # memory without a row for it
 assert [r32(0xffffffc001541080 + 0x40 + 4 * i) for i in range(5)] == [0x2323, 0x46588652, 0x4732bbe0, 0x404a0336, 0x4e03]
 print('start-up passed'); print('ALL PASSED')

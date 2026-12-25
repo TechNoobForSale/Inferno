@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0
  *
- * Code added to the GPU772 kernel for the 1872 MHz RAM step. It sits in the
+ * Code added to the GPU772 kernel for the new RAM step. It sits in the
  * kernel's unused padding at 0xffffffc00020f340. bake.py links it there, defines
  * the symbols of Samsung's functions and points the calls listed there to it.
  *
@@ -15,7 +15,6 @@
 #define PHY_OFFSETR	0x20
 #define PHY_OFFSETW	0x30
 #define CL_MIF		3
-#define FAST_KHZ	1872000
 #define BOOT_KHZ	1552000
 
 	.macro	adrl reg, sym
