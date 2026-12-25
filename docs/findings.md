@@ -60,7 +60,7 @@ RAM runs from the second PLL, 83,750 round trips were clean. In the kernel this 
 
 | Speed | Results with centred lanes, 900 mV unless noted |
 |---:|---|
-| 1872 | Always clean: 340, 496 and 503 GB with the module, 990 GB with the finished kernel |
+| 1872 | Always clean: 340, 496 and 503 GB with the module, 990 GB with the first finished kernel, which gave it 1000 mV by mistake (section 9) |
 | 1888 | 340 GB clean |
 | 1904 | 330, 340 and 335 GB clean, failed once after 67 GB with the RAM supply raised to 1150 mV |
 | 1920 | 330, 335 and 340 GB (950 mV) clean, failed once after 9 GB |
@@ -107,6 +107,19 @@ board layout of every S6 edge+ is unknown.
 The bootloader wakes the RAM with its own 1552 MHz values. The kernel therefore limits the speed to 1552 MHz before it
 sleeps and gives the owner's limit back after waking. That path passes in the emulator. On the phone, a measured run
 across real sleep is still missing.
+
+## 9. Two crashes in 3DMark, and a voltage nobody asked for
+
+The first finished kernel passed 990 GB of memory tests at 1872 MHz and 58,009 switches. Then the phone restarted twice in
+3DMark Slingshot Unlimited, the second time about 30 seconds into graphics test 1. In the first crash the kernel had read a
+pointer with one byte lost. At 1552 MHz the same benchmark ran through.
+
+- **Heat wasn't it.** The bootloader read 59 °C and 57 °C right after the two restarts.
+- **The memory test missed it** because its GPU load only moves data. A game also keeps the shaders busy, which draws much more.
+- **The voltage was wrong.** Reading the regulator back showed 1000 mV at 1872 MHz instead of 900. The kernel's voltage table
+  gives an unknown speed the highest voltage of the domain. All tuning had been done at 900 mV.
+
+Whether 900 mV cures the crashes is being tested.
 
 ## 9. The bad RAM cell of the test phone
 

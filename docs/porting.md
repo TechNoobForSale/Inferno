@@ -20,6 +20,11 @@ old level 0 to level 1, in every table that is indexed by level.
 | `dfs_drex_mif_table` (`exynos7420_bus.c:3724`) | first five values `0x2B2B, 0x555A9795, 0x5942BBE0, 0x4C590447, 0x5E03`, the rest as at 1552 |
 | `dfs_phy_mif_table` (`exynos7420_bus.c:3822`) | `PHY_DVFS_CON3` = `0x08750000, 0x04000750`, the rest as at 1552 |
 
+**Samsung's voltage table beats the 900000 µV above.** `get_match_volt()` doesn't return 0 for a speed it doesn't know, it
+returns the highest voltage of the whole domain, 1000 mV. Inferno's first kernel ran 1872 MHz at 1000 mV because of this. In
+`exynos7_init_mif_table()` (`exynos7_bus_mif.c:238`) skip that call for level 0, and check on the phone: `microvolts` of the
+regulator `vdd_mif` must read 900000 at 1872 MHz.
+
 The first five DREX values are the timings in units of 4 clocks, for **Samsung 6 and 8 Gb dies**. `lab/mif/mif_rows.h`
 computes them for any speed. RAM of other makers or with 12 Gb dies has its own tables and was never tested: disable
 level 0 there with `opp_disable()`.

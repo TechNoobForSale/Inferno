@@ -1,7 +1,7 @@
 # The kernel patch
 
 `mif1872/` turns the kernel of [Insomniac Kernel Zero GPU772](https://github.com/TechNoobForSale/Insomniac-Kernel-Zero)
-into Inferno. 471 bytes change, 400 of them are new code in unused padding.
+into Inferno. 473 bytes change, 400 of them are new code in unused padding.
 
 | File | |
 |---|---|
@@ -26,10 +26,10 @@ You need Python 3, the Android NDK (r26d was used) and the release's `Inferno-18
    LLVM=$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin
    python3 lab/patch_lkmauth.py Image Image.lab         # modules without Samsung's signature
    python3 kernel/mif1872/bake.py --capped Image.lab Image.1872 kallsyms.txt $LLVM
-   kernel/mif1872/pack.sh --autostart Inferno-1872-TEST-G928F.zip Image.1872 "Inferno for SM-G928F: 1872 MHz RAM" Inferno-1872-G928F.zip
+   kernel/mif1872/pack.sh --autostart Inferno-1872-TEST-G928F.zip Image.1872 "Inferno for SM-G928F: 1872 MHz RAM r2" Inferno-1872-r2-G928F.zip
    ```
 
-`Image.lab` must be `01e3fc50…6f10`, `Image.1872` must be `0f6b0d9d…8a08`, and the zip `098d30d5…f847d`, the same as the release.
+`Image.lab` must be `01e3fc50…6f10`, `Image.1872` must be `0a991078…ad14`, and the zip `f8ecfd22…f576`, the same as the release.
 
 - **Keep Samsung's module check:** leave out `patch_lkmauth.py` and give `bake.py` the original `Image`.
 - **Your own delays:** add eight hex words to `bake.py`, writing for channels 0 to 3, then reading. `605` means 6 steps for
