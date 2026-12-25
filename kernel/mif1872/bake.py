@@ -52,7 +52,7 @@ def timing(mhz):
 
 u64(0xffffffc001543808, OLD * 1000, FAST * 1000, 'speed list, level 0')
 u64(0xffffffc001543820, GONE * 1000, OLD * 1000, 'speed list, level 1')
-assert get(0xffffffc001543810, 8) == struct.pack('<Q', UV)         # kept when the voltage table has no entry
+assert get(0xffffffc001543810, 8) == struct.pack('<Q', UV)         # level 0 keeps this, see below
 
 def shift(va, size, make):
     a, b = get(va, size), get(va + size, size)
@@ -101,6 +101,9 @@ u32(0xffffffc000843bd0, 0x71000c5f, 0x7100085f, 'heat rule: cmp w2, #2')
 u32(0xffffffc000843bdc, 0x910bc000, 0x910bc400, 'heat rule: jump table from level 5')
 
 # ---- code -----------------------------------------------------------------
+# A speed that isn't in Samsung's voltage table gets the highest voltage of the domain (1000 mV) from get_match_volt(),
+# not 0, so "use your own voltage if 0" never happens. Level 0 has to skip the table: cbnz w0 -> cbnz x5 (the level).
+u32(0xffffffc000844b40, 0x35000040, 0xb5000045, 'level 0 keeps its own voltage')
 fuse = 0xffffffc000844c9c                                        # chips fused for 1464: 1552 is too much for them
 def cond(va, to): return 0x54000000 | (to - va >> 2 & 0x7ffff) << 5
 u32(fuse, cond(fuse, 0xffffffc000844cc4), cond(fuse, 0xffffffc000844ca8), 'fused limit')

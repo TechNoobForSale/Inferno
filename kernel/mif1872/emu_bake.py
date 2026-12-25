@@ -11,8 +11,8 @@ exec(open(lab + 'emu_test.py').read().split('# ---- the scenarios')[0])
 # ---- what probe would have left behind ------------------------------------
 FREQ = [r64(VA['opp'] + 24 * i + 8) for i in range(13)]
 assert FREQ[:4] == [1872000, 1552000, 1264000, 1026000] and [r64(VA['opp'] + 24 * i) for i in range(13)] == list(range(13))
-VOLT = [900000, 837500, 756250, 700000, 662500] + [650000] * 8          # 1872 isn't in the voltage table: 900000 stays
-for i, v in enumerate(VOLT): w64(VA['opp'] + 24 * i + 16, v)
+VOLT = [900000, 837500, 756250, 700000, 662500] + [650000] * 8          # 1872 isn't in Samsung's voltage table and keeps its own
+for i in range(13): w64(VA['opp'] + 24 * i + 16, 900000)                 # as in the image, before the driver starts
 w32(VA['off'], 0); w32(VA['off'] + 4, 31250)                            # the owner's undervolt at 1552
 w32(DATA + 0x11c, 900000); w64(DATA + 0x120, 1552000)
 DF, PROFILE, GOV, DEV, REQ = HEAP + 0xd000, HEAP + 0xd800, HEAP + 0xd900, HEAP + 0xda00, HEAP + 0xdb00
@@ -50,6 +50,24 @@ for n in ('dev_get_drvdata', 'devfreq_recommended_opp', 'opp_get_freq', 'opp_get
         if sym[n] not in hooks: u.hook_add(UC_HOOK_CODE, on_code, begin=sym[n], end=sym[n])
         hooks[sym[n]] = n
 u.hook_add(UC_HOOK_CODE, on_code, begin=stub('governor'), end=stub('governor'))
+
+# ---- probe fills in the voltages: the real loop with the real get_match_volt() ----
+ASV, ROWS, FTAB = HEAP + 0xe000, HEAP + 0xe100, HEAP + 0xe200
+opps = []
+def probe_call(uc, a, n, d):
+    if a == 0xffffffc00021ef78: u.reg_write(X[0], ASV)                   # the domain
+    elif a == sym['opp_add']: opps.append((ga(1), ga(2))); u.reg_write(X[0], 0)
+    u.reg_write(UC_ARM64_REG_PC, u.reg_read(UC_ARM64_REG_X30))
+probe_hooks = [u.hook_add(UC_HOOK_CODE, probe_call, begin=a, end=a) for a in (0xffffffc00021ef78, sym['opp_add'])]
+w32(ASV + 0x2c, 12); w32(ASV + 0x34, 1000000); w64(ASV + 0x38, ROWS); w32(DATA + 0x118, 13); w64(HEAP + 0xe300 + 0x38, FTAB)
+for i in range(1, 13): w32(ROWS + 8 * (i - 1), FREQ[i]); w32(ROWS + 8 * (i - 1) + 4, VOLT[i])
+for r, v in ((19, DATA), (20, DEV), (24, HEAP + 0xe300), (25, 0), (26, VA['opp']), (27, HEAP + 0xe400), (28, 24)): u.reg_write(X[r], v)
+u.reg_write(UC_ARM64_REG_X29, STACK + 0xe0000)
+u.reg_write(UC_ARM64_REG_SP, STACK + 0xe0000); u.emu_start(0xffffffc000844b00, 0xffffffc000844bac)
+for h in probe_hooks: u.hook_del(h)
+assert opps == list(zip(FREQ, VOLT)), opps
+assert [r64(VA['opp'] + 24 * i + 16) for i in range(13)] == VOLT and [r32(FTAB + 4 * i) for i in range(13)] == FREQ
+print('voltages:', ' '.join('%d:%d' % (f // 1000, v // 1000) for f, v in opps[:4]))
 
 SETF, TARGET = sym['exynos7_devfreq_mif_set_freq'], sym['exynos7_devfreq_mif_target']
 UVS = [900000, 806250] + VOLT[2:]
