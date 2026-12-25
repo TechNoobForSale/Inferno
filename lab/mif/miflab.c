@@ -18,6 +18,7 @@
  *   miflab nudge w2b+1 ...     move saved delays: write or read, channel, lane, steps; unnudge
  *   miflab vref                 the RAM chips' write reference; option vref2=-2 moves channel 2
  *   miflab cells [ROUNDS]       weak RAM cells: stock speed, Samsung's and normal refresh
+ *   miflab cell ADDRESS         only that one, both refresh rates in turns
  *   miflab hop MHZ [mV] [MIN]   speed switching: from the step to Samsung's lower speeds
  *                               and back all the time, with the error test running
  *   miflab rltest [N]           why read latency 36 fails at 1552 MHz, from variant N on
@@ -960,6 +961,11 @@ static int take_over(void)
 	r = proc_write("heat 0");
 	if (r)
 		say("The kernel still slows the RAM from heat level 4 (%s).\n", strerror(-r));
+	r = proc_write("refresh 1");
+	if (r) {
+		say("Normal refresh was refused (%s).\n", strerror(-r));
+		return r;
+	}
 	r = set_vref();
 	if (r)
 		return r;
@@ -1100,9 +1106,11 @@ static void cell_wait(double secs)
 			return;
 		memset(b, 1, 16 << 20);
 	}
-	while (now() < end)
-		for (int i = 0; i < 16 << 20; i += 64)
-			sum += b[i];
+	for (int at = 0; now() < end; at = (at + (256 << 10)) % (16 << 20)) {
+		for (int i = 0; i < 256 << 10; i += 64)
+			sum += b[at + i];
+		usleep(50);
+	}
 }
 
 static int heat_now(unsigned *refresh)
@@ -1123,12 +1131,13 @@ static const char *refresh_name(unsigned v)
 	       v == 0x6002e ? "twice normal" : v == 0x30017 ? "four times normal" : "unknown";
 }
 
-static int cells(int passes)
+/* takes memory until about "keep" MB are left for Android */
+static int grab(long keep)
 {
 	put("/proc/self/oom_score_adj", "-800");
 	sync();
 	put("/proc/sys/vm/drop_caches", "3");
-	while (nchunk < MAXCH && free_mb() > KEEP_MB + 32) {
+	while (nchunk < MAXCH && free_mb() > keep + 32) {
 		void *p = mmap(NULL, CHUNK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (p == MAP_FAILED)
 			break;
@@ -1142,6 +1151,94 @@ static int cells(int passes)
 		say("Not enough free memory, or no addresses from the kernel.\n");
 		return -ENOMEM;
 	}
+	return 0;
+}
+
+/* our own mapping of one physical page, everything else is given back */
+static char *find_page(uint64_t pa)
+{
+	static uint64_t e[CHUNK / 4096];
+	char *hit = NULL;
+	int f = open("/proc/self/pagemap", O_RDONLY | O_CLOEXEC);
+	if (f < 0)
+		return NULL;
+	for (int c = 0; c < nchunk; c++) {
+		if (pread(f, e, sizeof e, (uintptr_t)chunk[c] / 4096 * 8) != sizeof e)
+			continue;
+		for (unsigned i = 0; i < CHUNK / 4096; i++)
+			if (e[i] >> 63 && (e[i] & ((1ULL << 55) - 1)) == pa / 4096)
+				hit = (char *)chunk[c] + i * 4096UL;
+	}
+	close(f);
+	for (int c = 0; c < nchunk; c++)
+		if (hit < (char *)chunk[c] || hit >= (char *)chunk[c] + CHUNK)
+			munmap(chunk[c], CHUNK);
+	nchunk = 0;
+	return hit;
+}
+
+/*
+ * One known weak cell, for as long as it takes to count: 30 s with the kernel's
+ * refresh and 30 s with the normal one, in turns, so warming up hits both alike.
+ */
+static int one_cell(uint64_t pa, int turns)
+{
+	char *page = NULL;
+	int n[2] = { 0 }, secs[2] = { 0 }, cool = 1;
+	unsigned rate[2] = { 0 };
+
+	for (int i = 0; i < 4 && !page; i++) {
+		int r = grab(500);
+		if (r)
+			return r;
+		page = find_page(pa);
+	}
+	if (!page) {
+		say("Android is using that page right now. Run it again.\n");
+		return -EAGAIN;
+	}
+	say("Watching the cell at %09llx, half a minute each way, %d times\n", (unsigned long long)pa, turns);
+	for (int t = 0; t < 2 * turns; t++) {
+		int m = t & 1, bad_now = 0, r = proc_write(m ? "refresh 1" : "refresh 0");
+		if (r)
+			return r;
+		usleep(300000);
+		int h = heat_now(&rate[m]);
+		if (!m && rate[0] != 0x1800ba && rate[0] != 0x300174)
+			cool = 0;
+		for (int i = 0; i < 15; i++) {
+			memset(page, 0xff, 4096);
+			cell_wait(2);		/* also pushes the page out of the caches */
+#ifdef PROC_HOOKS
+			cell_plant(page, m);
+#endif
+			for (int k = 0; k < 4096; k++)
+				if ((unsigned char)page[k] != 0xff) {
+					if (phys(page) != (pa & ~4095ULL)) {
+						say("The kernel moved the page away. Run it again.\n");
+						return -EAGAIN;
+					}
+					if (k != (int)(pa & 4095))
+						say("  another one in this page: +%03x reads %02x\n", k, (unsigned char)page[k]);
+					bad_now++;
+				}
+		}
+		n[m] += bad_now;
+		secs[m] += 30;
+		say("  %-17s heat level %d, refresh %s: %d lost\n", m ? "normal," : "Samsung's,", h, refresh_name(rate[m]), bad_now);
+	}
+	say("Samsung's refresh: %d lost in %d s. Normal refresh: %d lost in %d s.\n", n[0], secs[0], n[1], secs[1]);
+	if (!cool)
+		say("The phone was too warm part of the time: Samsung's refresh was normal then too.\n");
+	return 0;
+}
+
+static int cells(int passes)
+{
+	int r = grab(KEEP_MB);
+	if (r)
+		return r;
+	proc_write("refresh 0");
 	say("Watching %lu MB of RAM at stock speed\n", nchunk * (CHUNK >> 20));
 	for (cell_part = 0; cell_part < 2; cell_part++) {
 		unsigned rate;
@@ -1158,7 +1255,7 @@ static int cells(int passes)
 			cell_run(0);
 			cell_wait(7);
 #ifdef PROC_HOOKS
-			cell_plant();
+			cell_plant(NULL, 0);
 #endif
 			cell_run(1);
 			if (nwrong != was)
@@ -2272,7 +2369,7 @@ int main(int argc, char **argv)
 	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
 	int is_hop = !strcmp(cmd, "hop") && argc >= 3;
 	int is_rl = !strcmp(cmd, "rltest"), is_quiet = !strcmp(cmd, "quiet"), is_lines = !strcmp(cmd, "lines");
-	int is_latency = !strcmp(cmd, "latency"), is_nudge = !strcmp(cmd, "nudge"), is_vref = !strcmp(cmd, "vref"), is_cells = !strcmp(cmd, "cells");
+	int is_latency = !strcmp(cmd, "latency"), is_nudge = !strcmp(cmd, "nudge"), is_vref = !strcmp(cmd, "vref"), is_cells = !strcmp(cmd, "cells") || (!strcmp(cmd, "cell") && argc >= 3);
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
@@ -2287,7 +2384,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && !is_vref && !is_cells && strcmp(cmd, "unnudge")) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | stock\n   options: ram=mV vref2=-2 (channel 2 down two steps)\n");
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | cell ADDRESS [TURNS] | stock\n   options: ram=mV vref2=-2 (channel 2 down two steps)\n");
 		return 2;
 	}
 	if (!strcmp(cmd, "unnudge")) {
@@ -2353,10 +2450,11 @@ int main(int argc, char **argv)
 	}
 	load_tune();
 	cap_cpu();
-	gpu_find();
 	if (is_cells) {
 		r = take_over();
-		if (!r)
+		if (!r && !strcmp(cmd, "cell"))
+			r = one_cell(strtoull(argv[2], NULL, 16), argc > 3 && atoi(argv[3]) > 0 ? atoi(argv[3]) : 5);
+		else if (!r)
 			r = cells(argc > 2 && atoi(argv[2]) > 0 ? atoi(argv[2]) : 8);
 		if (r)
 			say("  Stopped: %s\n", strerror(-r));
@@ -2364,6 +2462,7 @@ int main(int argc, char **argv)
 		say("Back at stock.\n");
 		return r ? 1 : 0;
 	}
+	gpu_find();
 	r = prepare();
 	if (!r && is_proof) {
 		r = proof(atoi(argv[2]), argc > 3 ? mv_arg(argv[3]) : 837500);

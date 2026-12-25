@@ -55,6 +55,8 @@ option `vref2=-2` moves it by two steps (0.4 % of the supply each) on channel 2 
 physical address. Runs with the kernel's refresh (slower than normal while the RAM is cool), then
 with the module's `refresh 1` (never slower than normal).
 
+`miflab cell ADDRESS`: watches only that cell, half a minute with each refresh rate in turns.
+
 `miflab latency [MHZ ...]`: read latency 32, 36 and 40 at the speeds they are made for. The
 chips allow each one only between two clocks (with DBI: 32 up to 1600 MHz, 36 up to 1866, 40
 up to 2133), so the failures of 28 and 36 at 1552 MHz in rltest say nothing.

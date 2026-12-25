@@ -15,12 +15,16 @@ static int keep_open(void) { return 0; }
 #include <stdint.h>
 static int64_t plant(unsigned, uint64_t *);
 #define TEST_ROUND plant
-static void cell_plant(void);
+static void cell_plant(char *, int);
 #include "miflab.c"
 /* one cell that loses its 1 now and then while refreshed slowly */
-static void cell_plant(void)
+static void cell_plant(char *page, int normal)
 {
-	if (cell_part == 0 && cell_pat != 1 && getenv("WEAK"))
+	static int k;
+	if (page) {
+		if (!normal && !(k++ % 7))
+			page[0x72a] &= ~0x10;
+	} else if (cell_part == 0 && cell_pat != 1 && getenv("WEAK"))
 		((unsigned char *)chunk[1])[0x51872a] &= ~0x10;
 }
 /* eight lanes with known windows; offsets are sign and magnitude */
