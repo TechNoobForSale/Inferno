@@ -12,6 +12,7 @@
  *
  * Interface: /proc/inferno_mif
  *   write "hold"          keep devfreq on its top level (stock 1552)
+ *         "keep"          "release" by itself once this open file is closed
  *         "set MHZ UV"    apply a step
  *         "stock"         back to stock clock, timings and voltage
  *         "cap KHZ"       hold devfreq on one of Samsung's lower levels, 0 = off
@@ -24,6 +25,7 @@
  *         "shift N"       the same offset for all lanes, through the kernel's table
  *         "rl 32|36"      read latency for the next step or shot, 32 is Samsung's
  *         "ramv UV"       the RAM chips' own supply, at most 1168750, 0 = back
+ *         "quiet MS"      does anything but the CPUs use the RAM? (/proc/inferno_quiet)
  *         "hop N LEVEL"   N times down to a random level up to LEVEL and back
  *         "shot ..."      one short test with everything else stopped, mif_shot.h
  *         "release"       stock, and let devfreq scale again
@@ -118,6 +120,7 @@ static DEFINE_MUTEX(op_lock);
 static union { struct pm_qos_request req; char pad[512]; } qos;
 static union { struct pm_qos_request req; char pad[512]; } cap_qos;
 static bool held, capped, gpu_rule_off, heat_rule_off;
+static struct file *keeper;	/* miflab keeps this open while it works */
 static unsigned int applied_mhz;	/* 0 = stock */
 static unsigned int hops;
 static struct hrtimer lock_guard;
@@ -715,7 +718,9 @@ static ssize_t mif_write(struct file *f, const char __user *ub, size_t n,
 	buf[n] = 0;
 
 	mutex_lock(&op_lock);
-	if (!strncmp(buf, "hold", 4))
+	if (!strncmp(buf, "keep", 4))
+		keeper = f;
+	else if (!strncmp(buf, "hold", 4))
 		ret = do_hold();
 	else if (!strncmp(buf, "lanes ", 6))
 		ret = do_lanes(buf);
@@ -733,6 +738,8 @@ static ssize_t mif_write(struct file *f, const char __user *ub, size_t n,
 		ret = do_ram_uv(mhz);
 	else if (sscanf(buf, "hop %u %u", &mhz, &uv) == 2)
 		ret = do_hop(mhz, uv);
+	else if (sscanf(buf, "quiet %u", &mhz) == 1)
+		ret = do_quiet(mhz);
 	else if (!strncmp(buf, "shot ", 5))
 		ret = do_shot(buf);
 	else if (!strncmp(buf, "stock", 5))
@@ -758,13 +765,25 @@ static int mif_open(struct inode *i, struct file *f)
 	return single_open(f, mif_show, NULL);
 }
 
+/* However miflab ends, the kernel closes its files: back to stock. */
+static int mif_close(struct inode *i, struct file *f)
+{
+	mutex_lock(&op_lock);
+	if (f == keeper) {
+		do_release();
+		keeper = NULL;
+	}
+	mutex_unlock(&op_lock);
+	return single_release(i, f);
+}
+
 static const struct file_operations mif_fops = {
 	.owner = THIS_MODULE,
 	.open = mif_open,
 	.read = seq_read,
 	.write = mif_write,
 	.llseek = seq_lseek,
-	.release = single_release,
+	.release = mif_close,
 };
 
 static int pm_event(struct notifier_block *nb, unsigned long ev, void *v)
@@ -856,6 +875,11 @@ static int __init inferno_mif_init(void)
 		remove_proc_entry("inferno_mif", NULL);
 		goto err;
 	}
+	if (!proc_create("inferno_quiet", 0400, NULL, &quiet_fops)) {
+		remove_proc_entry("inferno_shot", NULL);
+		remove_proc_entry("inferno_mif", NULL);
+		goto err;
+	}
 	clk_notifier_register(mif_clk(), &pll_nb);
 	register_pm_notifier(&pm_nb);
 	register_reboot_notifier(&reboot_nb);
@@ -863,7 +887,7 @@ static int __init inferno_mif_init(void)
 err:
 	while (--i >= 0)
 		iounmap(ppmu[i]);
-	iounmap(disp_status);
+	iounmap(pmu);
 	return -ENOMEM;
 }
 
@@ -871,6 +895,7 @@ static void __exit inferno_mif_exit(void)
 {
 	int i;
 
+	remove_proc_entry("inferno_quiet", NULL);
 	remove_proc_entry("inferno_shot", NULL);
 	remove_proc_entry("inferno_mif", NULL);
 	unregister_reboot_notifier(&reboot_nb);
@@ -880,7 +905,7 @@ static void __exit inferno_mif_exit(void)
 	mutex_unlock(&op_lock);
 	clk_notifier_unregister(mif_clk(), &pll_nb);
 	shot_free();
-	iounmap(disp_status);
+	iounmap(pmu);
 	for (i = 0; i < 8; i++)
 		iounmap(ppmu[i]);
 }

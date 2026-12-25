@@ -53,6 +53,8 @@ def mmio_r(uc, off, size, ud):
     if off & 0xffff == 0x48 and off & 0xfff00000 in (0x10800000, 0x10900000, 0x10a00000, 0x10b00000) and off & 0xf0000 in (0x30000, 0x60000):
         return int(S['time'] * pll_mhz() / 2) & 0xffffffff          # counter at half MIF
     if off in (0x10570414, 0x10571008): return 0
+    if off & 0xffff in (0x34, 0x38) and off & 0xf0000 == 0x30000 and 0x10800000 <= off < 0x10c00000:
+        return int(S['time'] * S.get('traffic', 0)) & 0xffffffff          # the other blocks' port
     if off & 0xfffff == 0x51000: return 1 << 20
     if off & 0xfffff == 0x54 and 0x10800000 <= off < 0x10c00000: return S['heat']
     return regs.get(off, 0)
@@ -453,6 +455,24 @@ for i in range(4): regs[0x10890014 + i * 0x100000] = 0
 assert write('set 1600 850000') == 0 and write('stock') == 0
 regs[0x105c4084] = 0xf; assert shot('shot 1808 900000 1') == -112 and not S['hist'] and 'disp=f' in shown(); regs[0x105c4084] = 0
 print('stopped-phone tests passed')
+
+# who uses the RAM: idle, then somebody on the other blocks' port
+assert write('quiet 0') == -22 and write('quiet 41') == -22
+regs[0x105c4004] = 0xf; regs[0x105c0724] = 1; S['traffic'] = 0
+def quiet():
+    n = len(S.get('runs', [])); S['stopped'] = False; assert write('quiet 1') == 0 and S['stopped']; S['stopped'] = False
+    assert len(S.get('runs', [])) == n; seq.clear(); run(local['quiet_show'], 0, 0); return ''.join(seq)
+t = quiet(); print(t); assert 'slices=20 dev_beats=0 dev_slices=0 cpu_beats=0 cpu_slices=0 longest_quiet=20 ' in t and 'aud=f ' in t and 'modem_phy=1' in t and 'wifi_phy=0' in t
+S['traffic'] = 3; t = quiet(); print(t); S['traffic'] = 0
+assert 'dev_slices=20 cpu_beats=0 cpu_slices=0 longest_quiet=0 ' in t and 'dev_beats=0' not in t
+# the tool dies: closing its file must bring everything back
+F1, F2 = HEAP + 0xe400, HEAP + 0xe500
+def fwrite(f, s): u.mem_write(HEAP + 0x9000, s.encode() + b'\0'); return run(local['mif_write'], f, HEAP + 0x9000, len(s), 0)
+assert fwrite(F1, 'keep') == 4 and write(ON) == 0 and write('set 1856 900000') == 0
+run(local['mif_close'], 0, F2); assert S['now'][0] == 1856 and offs() == L
+run(local['mif_close'], 0, F1); assert S['now'] == (1552, 806250, [stock_row] * 4) and offs() == [0] * 8 and not held; same()
+assert write('set 1856 900000') == -1 and write('hold') == 0
+run(local['mif_close'], 0, F1); assert write('set 1600 850000') == 0 and write('stock') == 0 and write('heat 0') == 0
 
 S['lockmax'] = 1700                                                   # a PLL that will not lock
 assert write('set 1712 875000') == -5, 'no-lock step must fail'

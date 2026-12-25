@@ -12,6 +12,7 @@
  *                               proof use the result from then on
  *   miflab table                does the kernel's own speed table offer that shift?
  *   miflab untune               forget it
+ *   miflab quiet [SECONDS]     who else uses the RAM while the CPUs stand still, stock speed
  *   miflab hop MHZ [mV] [MIN]   speed switching: from the step to Samsung's lower speeds
  *                               and back all the time, with the error test running
  *   miflab rltest [N]           why read latency 36 fails at 1552 MHz, from variant N on
@@ -120,6 +121,13 @@ static int load_module(void)
 	int r = syscall(SYS_finit_module, f, "", 0) ? -errno : 0;
 	close(f);
 	return r;
+}
+
+/* stays open: however we end, the module then goes back to stock */
+static int keep_open(void)
+{
+	int f = open(PROC, O_WRONLY | O_CLOEXEC);
+	return f < 0 || write(f, "keep", 4) != 4 ? -ENOEXEC : 0;
 }
 #endif
 
@@ -811,13 +819,23 @@ static int set_levers(int rl, unsigned ram)
 	return proc_write(c);
 }
 
-static int take_over(void)
+static int bring_module(void)
 {
 	int r = load_module();
-	if (r) {
+	if (r == -EAGAIN)
+		say("Another miflab is still running on the phone. Restart the phone to end it.\n");
+	else if (r)
 		say("The module did not load: %s (code %d)\n", strerror(-r), -r);
+	else if ((r = keep_open()))
+		say("The module on the phone is an older one, push inferno_mif.ko too.\n");
+	return r;
+}
+
+static int take_over(void)
+{
+	int r = bring_module();
+	if (r)
 		return r;
-	}
 	gpu_fix(gpu_mid);
 	for (int i = 0; i < 6; i++) {
 		usleep(300000);		/* lets the GPU power down once */
@@ -1634,6 +1652,69 @@ static int wait_dark(void)
 	return r;
 }
 
+/*
+ * Does anything use the RAM while all CPUs stand still? Stock speed, changes
+ * nothing. The stopped-phone tests are only safe if the answer is no.
+ */
+static int quiet(int secs)
+{
+	char t[LIVE], on[200], was[200] = "";
+	unsigned looks = 0, silent = 0, lines = 0, streak = 0, best = 0;
+	double t0, kb_max = 0;
+
+	(void)!system("input keyevent 223 >/dev/null 2>&1");
+	t0 = now();
+	while (now() - t0 < secs) {
+		unsigned sl, dev, dsl, cpu, csl, len, own, cyc, disk;
+		int r = proc_write("quiet 20");
+		if (r) {
+			say("  The check was refused: %s\n", strerror(-r));
+			return r;
+		}
+		if (proc_read_file("/proc/inferno_quiet", t, sizeof t) <= 0 ||
+		    sscanf(t, "slices=%u dev_beats=%u dev_slices=%u cpu_beats=%u cpu_slices=%u longest_quiet=%u own_beats=%u cycles=%u disk=%u",
+			   &sl, &dev, &dsl, &cpu, &csl, &len, &own, &cyc, &disk) != 9)
+			return -EIO;
+		if (logfd >= 0)
+			(void)!write(logfd, t, strlen(t));
+		if (!own || !cyc) {
+			say("  The counters don't count (%u, %u), so this says nothing.\n", own, cyc);
+			return -EIO;
+		}
+		double kb = 512.0 / own;	/* our own 512 KB tell the size of a beat */
+		looks++;
+		if (!dev && !cpu) {
+			silent++;
+			if (++streak > best)
+				best = streak;
+		} else {
+			streak = 0;
+		}
+		if (dev * kb > kb_max)
+			kb_max = dev * kb;
+		int n = 0;
+		on[0] = 0;
+		char *p = strchr(t, '\n');
+		for (p = p ? strtok(p + 1, " \n") : NULL; p; p = strtok(NULL, " \n")) {
+			char *eq = strchr(p, '=');
+			unsigned v = eq ? strtoul(eq + 1, NULL, 16) : 0;
+			if (eq && (strstr(p, "_phy") ? v & 1 : v & 0xf))
+				n += snprintf(on + n, sizeof on - n, " %.*s", (int)(eq - p), p);
+		}
+		n += snprintf(on + n, sizeof on - n, "%s", dev ? " | others used the RAM" : " | others silent");
+		if (strcmp(on, was) && lines < 40) {
+			lines++;
+			say("  %4.1f s: on:%s (others %.1f KB in %u of %u slices, CPU side %.1f KB, disk %u)\n",
+			    now() - t0, on, dev * kb, dsl, sl, cpu * kb, disk);
+			strcpy(was, on);
+		}
+		usleep(300000);
+	}
+	say("  %u looks of 20 ms: %u completely silent, longest row %u, most by others %.1f KB\n",
+	    looks, silent, best, kb_max);
+	return 0;
+}
+
 static unsigned mv_arg(const char *a)
 {
 	return (unsigned)(ceil(atof(a) * 1000 / 6250 - 1e-6) * 6250);
@@ -1668,7 +1749,7 @@ int main(int argc, char **argv)
 	int is_proof = !strcmp(cmd, "proof") && argc >= 3, is_sweep = !strcmp(cmd, "sweep") && argc >= 3;
 	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
 	int is_hop = !strcmp(cmd, "hop") && argc >= 3;
-	int is_rl = !strcmp(cmd, "rltest");
+	int is_rl = !strcmp(cmd, "rltest"), is_quiet = !strcmp(cmd, "quiet");
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
@@ -1682,8 +1763,8 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | untune | stock\n   options: rl36 ram=mV mv=mV\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | untune | stock\n   options: rl36 ram=mV mv=mV\n");
 		return 2;
 	}
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
@@ -1695,6 +1776,7 @@ int main(int argc, char **argv)
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	signal(SIGHUP, on_signal);
+	signal(SIGPIPE, on_signal);	/* cancelled on the PC */
 	/* bad memory can hit this program too: still go back to stock */
 	signal(SIGSEGV, on_signal);
 	signal(SIGBUS, on_signal);
@@ -1705,6 +1787,15 @@ int main(int argc, char **argv)
 	if ((is_sweep || is_tune || is_table || is_levers || is_rl) && !getenv("MIFLAB_STOP_TESTS")) {
 		say("Blocked: sound, modem and Wi-Fi still use the RAM during these tests, and one crashed the phone.\n");
 		return 2;
+	}
+	if (is_quiet) {
+		say("The screen goes off now. Leave the phone alone until this is done.\n");
+		r = bring_module();
+		if (!r)
+			r = quiet(argc > 2 && atoi(argv[2]) > 0 ? atoi(argv[2]) : 60);
+		leave();
+		(void)!system("input keyevent 224 >/dev/null 2>&1");
+		return r ? 1 : 0;
 	}
 	if (is_sweep || is_tune || is_table || is_levers || is_rl) {
 		say("Turn the screen off with the power button and leave the phone alone for some minutes.\n");

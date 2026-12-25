@@ -74,6 +74,26 @@ static struct block_device *shot_disk[SHOT_DISKS];
 static struct clk *shot_bus0;
 static void __iomem *disp_status;	/* power domain of the display */
 
+/*
+ * Who else is on the RAM? With all CPUs spinning in their caches at stock speed,
+ * every transfer the memory controller counts belongs to somebody else.
+ */
+#define QUIET_SLICE	50	/* us */
+static const struct { const char *name; u16 off; } quiet_domain[] = {	/* PMU, status words */
+	{ "aud", 0x4004 }, { "cam0", 0x4044 }, { "cam1", 0x4064 }, { "disp", 0x4084 },
+	{ "g3d", 0x4104 }, { "isp0", 0x4144 }, { "isp1", 0x4184 }, { "mfc", 0x41a4 },
+	{ "mscl", 0x41c4 }, { "vpp", 0x41e4 },
+	{ "wifi_phy", 0x071c }, { "modem_phy", 0x0724 },	/* bit 0 = its link has power */
+};
+static struct {
+	unsigned int slices, busy_dev, busy_cpu, longest;
+	u32 dev, cpu, own, cycles, disk;
+	u32 dom[ARRAY_SIZE(quiet_domain)];
+	atomic_t arrived;
+	int over;
+} qt;
+static void __iomem *pmu;
+
 static int (*mif_preset)(void *data, int level, int set) = (void *)VA_PRESET;
 static void (*ccore_set)(int old, int level) = (void *)VA_CCORE;
 
@@ -316,6 +336,67 @@ static int shot_cpu(void *unused)
 	return 0;
 }
 
+/* data beats, read and write, of all channels: port 0 = other blocks, 1 = CPUs */
+static u32 quiet_beats(int port)
+{
+	u32 n = 0;
+	int i;
+
+	for (i = port; i < 8; i += 2)
+		n += readl(ppmu[i] + 0x34) + readl(ppmu[i] + 0x38);
+	return n;
+}
+
+static int quiet_cpu(void *unused)
+{
+	int cpu = smp_processor_id(), i;
+	u32 dev, cpus, d, c, first_dev, first_cpu, run = 0;
+	struct shot_tally w;
+
+	if (cpu != cpumask_first(cpu_online_mask)) {
+		atomic_inc(&qt.arrived);
+		while (!ACCESS_ONCE(qt.over))
+			cpu_relax();
+		return 0;
+	}
+	while (atomic_read(&qt.arrived) < num_online_cpus() - 1)
+		cpu_relax();
+	for (i = 0; i < ARRAY_SIZE(quiet_domain); i++)
+		qt.dom[i] = readl(pmu + quiet_domain[i].off);
+	for (i = 0; i < SHOT_DISKS; i++)
+		if (shot_disk[i])
+			qt.disk += part_in_flight(&shot_disk[i]->bd_disk->part0);
+	/* the counters stand still while the driver reads them, start them again */
+	for (i = 0; i < 8; i++)
+		writel((readl(ppmu[i] + 4) & ~6) | 1, ppmu[i] + 4);	/* no reset */
+	udelay(QUIET_SLICE);		/* our own last cache misses */
+	qt.cycles = readl(ppmu[1] + 0x48);
+	first_dev = dev = quiet_beats(0);
+	first_cpu = cpus = quiet_beats(1);
+	for (i = 0; i < qt.slices; i++) {
+		udelay(QUIET_SLICE);
+		d = quiet_beats(0);
+		c = quiet_beats(1);
+		qt.busy_dev += d != dev;
+		qt.busy_cpu += c != cpus;
+		run = d == dev && c == cpus ? run + 1 : 0;
+		if (run > qt.longest)
+			qt.longest = run;
+		dev = d;
+		cpus = c;
+	}
+	qt.dev = dev - first_dev;
+	qt.cpu = cpus - first_cpu;
+	qt.cycles = readl(ppmu[1] + 0x48) - qt.cycles;
+	/* proof that the counters see traffic: 512 KB of our own */
+	memset(&w, 0, sizeof(w));
+	shot_pass(0, 0, &w);
+	qt.own = quiet_beats(1) - cpus + quiet_beats(0) - dev;
+	smp_wmb();
+	ACCESS_ONCE(qt.over) = 1;
+	return 0;
+}
+
 /* ---- set-up ----------------------------------------------------------- */
 static void shot_free(void)
 {
@@ -433,6 +514,26 @@ static int shot_run(u32 uv)
 	return ret;
 }
 
+/* Changes nothing, runs at whatever Samsung speed the RAM has. */
+static int do_quiet(unsigned int ms)
+{
+	struct mutex *lock = (struct mutex *)(data + D_LOCK);
+	int ret;
+
+	if (!ms || ms > 40)
+		return -EINVAL;
+	ret = shot_alloc();
+	if (ret)
+		return ret;
+	do_stock();
+	mutex_lock(lock);
+	memset(&qt, 0, sizeof(qt));
+	qt.slices = ms * 1000 / QUIET_SLICE;
+	ret = stop_machine(quiet_cpu, NULL, cpu_online_mask);
+	mutex_unlock(lock);
+	return ret;
+}
+
 static bool shot_reg_ok(u32 off)
 {
 	switch (off) {		/* delays, offsets, per speed settings */
@@ -539,6 +640,33 @@ static int shot_show(struct seq_file *m, void *unused)
 	return 0;
 }
 
+static int quiet_show(struct seq_file *m, void *unused)
+{
+	int i;
+
+	mutex_lock(&op_lock);
+	seq_printf(m, "slices=%u dev_beats=%u dev_slices=%u cpu_beats=%u cpu_slices=%u longest_quiet=%u own_beats=%u cycles=%u disk=%u\n",
+		   qt.slices, qt.dev, qt.busy_dev, qt.cpu, qt.busy_cpu, qt.longest, qt.own, qt.cycles, qt.disk);
+	for (i = 0; i < ARRAY_SIZE(quiet_domain); i++)
+		seq_printf(m, "%s=%x ", quiet_domain[i].name, qt.dom[i]);
+	seq_puts(m, "\n");
+	mutex_unlock(&op_lock);
+	return 0;
+}
+
+static int quiet_open(struct inode *i, struct file *f)
+{
+	return single_open(f, quiet_show, NULL);
+}
+
+static const struct file_operations quiet_fops = {
+	.owner = THIS_MODULE,
+	.open = quiet_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 static int shot_open(struct inode *i, struct file *f)
 {
 	return single_open(f, shot_show, NULL);
@@ -561,6 +689,7 @@ static int shot_init(void)
 	    strcmp(name, "sclk_bus0_pll_mif"))
 		return 7;
 	shot_bus0 = *(struct clk **)(VA_MIF_CLK + 24);
-	disp_status = ioremap(0x105c4084, 4);
-	return disp_status ? 0 : 7;
+	pmu = ioremap(0x105c0000, 0x5000);
+	disp_status = pmu + 0x4084;
+	return pmu ? 0 : 7;
 }

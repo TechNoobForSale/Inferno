@@ -38,6 +38,13 @@ The stopped-phone tests (sweep, tune, table, levers, rltest) are blocked in mifl
 they keep CPUs, storage and display off the RAM, but not audio, modem and Wi-Fi. One
 rltest run ended in loud noise from the speaker and a power-off.
 
+`miflab quiet [SECONDS]`: stock speed, changes nothing. Stops all CPUs for 20 ms at a time
+and counts what the memory controller still transfers, with the state of the audio,
+camera, display, video and GPU blocks and of the Wi-Fi and modem links.
+
+miflab keeps /proc/inferno_mif open ("keep"). However it ends, the module then goes back
+to stock.
+
 `miflab hop MHZ [mV] [MIN]`: switching test, stock first, then the step held for 30 s,
 then the step with switching.
 

@@ -10,6 +10,7 @@ static int proc_write(const char *);
 static int proc_read(char *, int);
 static int proc_read_file(const char *, char *, int);
 static int load_module(void) { return 0; }
+static int keep_open(void) { return 0; }
 #include <stdint.h>
 static int64_t plant(unsigned, uint64_t *);
 #define TEST_ROUND plant
@@ -58,6 +59,13 @@ static int fake_shot(const char *s)
 }
 static int proc_read_file(const char *path, char *b, int n)
 {
+	if (!strcmp(path, "/proc/inferno_quiet")) {
+		static int look;
+		int busy = look++ < 4;		/* the lock sound, then silence */
+		return snprintf(b, n, "slices=400 dev_beats=%d dev_slices=%d cpu_beats=0 cpu_slices=0 longest_quiet=%d own_beats=16384 cycles=7760000 disk=0\n"
+				"aud=%x cam0=0 cam1=0 disp=0 g3d=0 isp0=0 isp1=0 mfc=0 mscl=0 vpp=0 wifi_phy=0 modem_phy=1 \n",
+				busy * 96, busy * 3, busy ? 150 : 400, busy ? 0xf : 0);
+	}
 	return strcmp(path, "/proc/inferno_shot") ? proc_read(b, n) : snprintf(b, n, "%s", shot_line);
 }
 static int proc_write(const char *s)
@@ -83,7 +91,7 @@ static int proc_write(const char *s)
 		printf("[%s]\n", s);
 	} else if (sscanf(s, "cap %u", &capped) == 1) {
 		mhz = capped ? capped / 1000 : 1552;
-	} else if (strncmp(s, "gpucap", 6) && strncmp(s, "heat", 4) && strcmp(s, "hold")) { mhz = 1552; uv = 806250; }
+	} else if (strncmp(s, "gpucap", 6) && strncmp(s, "heat", 4) && strncmp(s, "quiet", 5) && strcmp(s, "hold")) { mhz = 1552; uv = 806250; }
 	return 0;
 }
 /* flips one bit in GPU memory (or CPU memory without a GPU) at 1616 MHz */
