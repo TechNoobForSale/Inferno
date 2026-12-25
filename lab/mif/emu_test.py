@@ -349,6 +349,7 @@ def bad_read(uc, acc, addr, size, val, ud):
     """byte lane 1 of channel 2 reads wrong data (right when read again) once its delay moves by 10 or more"""
     if S['mux'] != 'pll' or S['now'][0] == 1552: return
     w = regs.get(0x10a20030, 0) >> 8 & 0xff
+    if w >= 20 and not addr & 1: u.mem_write(addr, b'\xaa' * 8); return              # everything wrong
     if w >= 10 and not addr & 0xfff: u.mem_write(addr, bytes([u.mem_read(addr, 1)[0]]) + bytes([u.mem_read(addr + 1, 1)[0] ^ 4]))
 u.hook_add(UC_HOOK_MEM_READ, bad_read, begin=NC, end=NC + (8 << 20) - 1)
 shown = lambda: (seq.clear(), run(local['shot_show'], 0, 0), ''.join(seq))[2]
@@ -372,6 +373,8 @@ assert len(PAGES) == 128 and len({p >> 29 for p in S['phys'][0]}) == 8
 assert shot('shot 1808 900000 1 c2.30:ff00:a00') == 0; t = shown(); print(t)
 assert 'err=0 warm=0 lane0=0 lane1=64 dq=0400 beat=0001 in_ram=0 reading=64' in t
 assert 'first pa=%x ' % S['phys'][0][0] in t
+assert shot('shot 1808 900000 9 c2.30:ff00:1400 c2.50:1000000:1000000') == 0; t = shown(); print(t)
+assert 'err=0' in t and 'passes=1 ' in t and regs[0x10a20050] == 0 and shot('shot 1808 900000 1 c2.50:ff:1') == -22
 assert shot('shot 1552 850000 1') == 0 and S['hist'][0][:3] == (1552, 850000, [stock_row] * 4)
 S['lockmax'] = 1700; x = shot('shot 1808 900000 1'); assert x == -5 and [h[0] for h in S['hist']] == [1552], (x, S['hist']); S['lockmax'] = 1904
 for i in range(4): regs[0x10890014 + i * 0x100000] = 1 << 17                 # background correction on: refuse

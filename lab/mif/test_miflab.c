@@ -27,13 +27,17 @@ static int fake_shot(const char *s)
 		{ {9,12},{9,12},{9,12},{9,12},{9,12},{9,12},{9,12},{7,12} } };
 	int f, v, p, n, off[3][8] = { 0 }, bad[2] = { 0 };
 	unsigned ch, reg, mask, val;
+	const char *s0 = s;
 	if (sscanf(s, "shot %d %d %d%n", &f, &v, &p, &n) != 3) return -EINVAL;
 	for (s += n; sscanf(s, " c%u.%x:%x:%x%n", &ch, &reg, &mask, &val, &n) == 4; s += n)
 		for (int l = 0; l < 2; l++) {
-			int k = reg == 0x30 ? 0 : reg == 0x20 ? 1 : 2, c = k == 2 ? (val >> 6 * l & 63) : (val >> 8 * l & 255);
-			off[k][ch * 2 + l] = k == 2 ? c - 22 : c & 0x80 ? -(c & 0x7f) : c;
+			int k = reg == 0x30 ? 0 : reg == 0x20 ? 1 : reg == 0xc8 ? 2 : -1, c = k == 2 ? (val >> 6 * l & 63) : (val >> 8 * l & 255);
+			if (k >= 0 && k < 2 && (c & 0x7f) > 30) abort();
+			if (k >= 0) off[k][ch * 2 + l] = k == 2 ? c - 22 : c & 0x80 ? -(c & 0x7f) : c;
 		}
 	if (*s) return -EINVAL;
+	if (!strstr(s0, ".50:1000000:1000000") && getenv("NEEDS_RESYNC"))
+		memset(off, 0, 2 * sizeof off[0]);
 	for (int k = 0; k < 3; k++)
 		for (int i = 0; i < 8; i++) {
 			int shrink = (f - 1552) / 64;

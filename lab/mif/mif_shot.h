@@ -36,6 +36,7 @@
 struct shot_reg {
 	void __iomem *addr;
 	u32 mask, val, old;
+	bool resync;
 };
 
 struct shot_tally {
@@ -228,6 +229,8 @@ static int shot_enter(void)
 
 		r->old = readl(r->addr);
 		writel((r->old & ~r->mask) | (r->val & r->mask), r->addr);
+		if (r->resync)			/* a pulse, makes the PHY take new offsets */
+			writel(r->old, r->addr);
 	}
 	shot_mux(1);
 	return 0;
@@ -413,7 +416,7 @@ static int shot_run(u32 uv)
 static bool shot_reg_ok(u32 off)
 {
 	switch (off) {		/* delays, offsets, per speed settings */
-	case 0x20: case 0x30: case 0xb8: case 0xbc: case 0xc4: case 0xc8: case 0xcc:
+	case 0x20: case 0x30: case 0x50: case 0xb8: case 0xbc: case 0xc4: case 0xc8: case 0xcc:
 		return true;
 	}
 	return false;
@@ -437,6 +440,9 @@ static int do_shot(const char *s)
 		    ch > 3 || !shot_reg_ok(off))
 			return -EINVAL;
 		r->addr = ((void __iomem **)(data + D_PHY))[ch] + off;
+		r->resync = off == 0x50;
+		if (r->resync && r->mask != BIT(24))
+			return -EINVAL;
 		sh.regs++;
 	}
 	if ((*s && *s != '\n') || !held || !sh.passes || sh.passes > 200 ||

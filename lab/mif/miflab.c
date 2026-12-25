@@ -919,13 +919,13 @@ static const struct knob {
 	const char *name;
 	int reg, step, max, bits;
 } knobs[] = {
-	{ "write delay", 0x30, 2, 44, 8 },
-	{ "read delay", 0x20, 2, 44, 8 },
+	{ "write delay", 0x30, 2, 30, 8 },	/* sign and magnitude */
+	{ "read delay", 0x20, 2, 30, 8 },
 	{ "read voltage", 0xc8, 1, 21, 6 },	/* absolute, 22 = as set at start-up */
 };
 #define KNOBS 3
 
-static int twos[KNOBS];		/* how the chip writes negative numbers */
+static int resync;		/* the PHY takes new delays only after a pulse */
 static int sweep_passes = 4;
 
 static int run_shot(int mhz, const char *regs, struct shot *s)
@@ -951,56 +951,43 @@ static unsigned knob_code(int k, int off)
 {
 	if (knobs[k].bits == 6)
 		return 22 + off;
-	return off >= 0 ? off : twos[k] ? off & 0xff : 0x80 | -off;
+	return off >= 0 ? off : 0x80 | -off;
 }
 
-/* both lanes of channel ch, or of all with ch = -1 */
+/* both lanes of channel ch */
 static int knob_shot(int mhz, int k, int ch, int a, int b, struct shot *s)
 {
-	char regs[256];
-	int n = 0, bits = knobs[k].bits;
-	for (int c = 0; c < 4; c++)
-		if (ch < 0 || ch == c)
-			n += snprintf(regs + n, sizeof regs - n, " c%d.%x:%x:%x", c, knobs[k].reg,
-				      (1 << 2 * bits) - 1, knob_code(k, a) | knob_code(k, b) << bits);
+	char regs[96];
+	int bits = knobs[k].bits;
+	int n = snprintf(regs, sizeof regs, " c%d.%x:%x:%x", ch, knobs[k].reg,
+			 (1 << 2 * bits) - 1, knob_code(k, a) | knob_code(k, b) << bits);
+	if (resync && bits == 8)
+		snprintf(regs + n, sizeof regs - n, " c%d.50:1000000:1000000", ch);
 	return run_shot(mhz, regs, s);
 }
 
-/* 1 = usable. Nothing is assumed about the delay settings: they have to show it. */
-static int learn_sign(int k)
-{
-	struct shot s;
-	int r, ok[2];
-	for (twos[k] = 0; twos[k] < 2; twos[k]++) {
-		r = knob_shot(1552, k, -1, -8, -8, &s);
-		if (r)
-			return r;
-		ok[twos[k]] = !s.lane[0] && !s.lane[1];
-	}
-	twos[k] = ok[1];
-	r = knob_shot(1552, k, -1, knobs[k].max, knobs[k].max, &s);
-	if (r)
-		return r;
-	if (ok[0] != ok[1])
-		return 1;
-	say("  The %s setting doesn't act as expected (-8: %s, +%d: %u wrong), left out.\n", knobs[k].name,
-	    ok[0] ? "always clean" : "always wrong", knobs[k].max, s.lane[0] + s.lane[1]);
-	return 0;
-}
-
+/*
+ * Goes outwards in small steps and never past the first wrong data: a delay far
+ * outside hangs the memory controller. Each value is on the screen before it is
+ * tried, so a freeze shows what caused it. Returns the number of edges found.
+ */
 static int sweep_lanes(int mhz, int k)
 {
-	int edge[4][2][2], r;
+	int edge[4][2][2], r, found = 0;
 	unsigned dq[4][2][2] = { 0 };
 	struct shot s;
 
+	say("  %s\n", knobs[k].name);
 	for (int ch = 0; ch < 4; ch++)
-		for (int d = 0; d < 2; d++) {
+		for (int d = 1; d >= 0; d--) {	/* upwards first, no sign involved */
 			int alive[2] = { 1, 1 };
+			say(d ? "    ch%d up" : "   down", ch);
 			edge[ch][0][d] = edge[ch][1][d] = knobs[k].max;
 			for (int off = knobs[k].step; off <= knobs[k].max && (alive[0] || alive[1]); off += knobs[k].step) {
 				int v = d ? off : -off;
 				unsigned bad[2] = { ~0u, ~0u };
+				say(" %d", off);
+				usleep(4000);	/* lets USB finish */
 				for (int again = 0; again < 2; again++) {	/* wrong twice counts */
 					r = knob_shot(mhz, k, ch, alive[0] ? v : 0, alive[1] ? v : 0, &s);
 					if (r)
@@ -1013,12 +1000,15 @@ static int sweep_lanes(int mhz, int k)
 				for (int l = 0; l < 2; l++)
 					if (alive[l] && bad[l]) {
 						alive[l] = 0;
+						found++;
+						say("%c", 'a' + l);
 						edge[ch][l][d] = off - knobs[k].step;
 						dq[ch][l][d] = s.dq >> 8 * l & 0xff;
 					}
 			}
+			if (!d)
+				say("\n");
 		}
-	say("  %s\n", knobs[k].name);
 	for (int ch = 0; ch < 4; ch++) {
 		say("   ");
 		for (int l = 0; l < 2; l++)
@@ -1026,13 +1016,13 @@ static int sweep_lanes(int mhz, int k)
 			    edge[ch][l][1], (edge[ch][l][1] - edge[ch][l][0]) / 2.0, dq[ch][l][0], dq[ch][l][1]);
 		say("\n");
 	}
-	return 0;
+	return found;
 }
 
 static int sweep(int n, char **mhz)
 {
 	struct shot s;
-	int r, use[KNOBS] = { 0, 0, 1 };
+	int r, use[KNOBS] = { 1, 1, 1 };
 
 	r = run_shot(1552, "", &s);
 	if (!r && s.us) {	/* about 30 ms per test, four rounds are the warm-up */
@@ -1042,12 +1032,7 @@ static int sweep(int n, char **mhz)
 	}
 	if (r)
 		return r;
-	say("One test: %u MB in %.0f ms\n", s.passes / 4, s.us / 1000.0);
-	for (int k = 0; k < 2; k++) {
-		use[k] = r = learn_sign(k);
-		if (r < 0)
-			return r;
-	}
+	say("One test: %u MB in %.0f ms. Next: each delay further from the middle, a and b mark the first wrong data.\n", s.passes / 4, s.us / 1000.0);
 	for (int i = 0; i < n; i++) {
 		int f = atoi(mhz[i]), wrong = 0;
 		unsigned lanes[2] = { 0 }, dq = 0, beat = 0, ram = 0, mb = 0;
@@ -1075,8 +1060,14 @@ static int sweep(int n, char **mhz)
 		for (int k = 0; k < KNOBS; k++)
 			if (use[k]) {
 				r = sweep_lanes(f, k);
-				if (r)
+				if (!r && !resync && knobs[k].bits == 8) {
+					say("  no effect, again with a resync pulse\n");
+					resync = 1;
+					r = sweep_lanes(f, k);
+				}
+				if (r < 0)
 					return r;
+				use[k] = r > 0;
 			}
 	}
 	return 0;
