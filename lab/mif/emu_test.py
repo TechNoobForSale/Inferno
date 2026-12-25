@@ -38,7 +38,7 @@ def cstr(a):
 
 # ---- hardware model -------------------------------------------------------
 regs, log, seq = {}, [], []
-S = dict(mux='pll', uv=806250, time=0, lockmax=1800, spin=0, locked={}, cl=True, now=None, irq=False)
+S = dict(mux='pll', uv=806250, time=0, lockmax=1800, spin=0, locked={}, cl=True, now=None, irq=False, heap=0)
 PLL = 0x10570150
 def pll_mhz():
     c = regs[PLL]; return 24 * (c >> 16 & 0x3ff) / ((c >> 8 & 63) << (c & 7)) / 2
@@ -62,11 +62,13 @@ def mmio_w(uc, off, size, v, ud):
     regs[off] = v
 u.mmio_map(IO + 0x10000000, 0x1000000, lambda uc, o, s, d: mmio_r(uc, o + 0x10000000, s, d), None,
            lambda uc, o, s, v, d: mmio_w(uc, o + 0x10000000, s, v, d), None)
+u.mmio_map(0xffffff80f8100000, 0x10000, lambda uc, o, s, d: mmio_r(uc, o + 0x10570000, s, d), None,   # the kernel's fixed mapping
+           lambda uc, o, s, v, d: mmio_w(uc, o + 0x10570000, s, v, d), None)
 
 # ---- objects the driver would have built at boot --------------------------
-DATA, CLK, HW, TAB, VDD = HEAP + 0x1000, HEAP + 0x3000, HEAP + 0x5000, HEAP + 0x6000, HEAP + 0x7000
+DATA, CLK, VDD, TAB, PLLS = HEAP + 0x1000, HEAP + 0x3000, HEAP + 0x7000, 0xffffffc00153fe48, 0xffffffc00160bf10
 VA = dict(ptr=0xffffffc001a36648, clk=0xffffffc001543280, opp=0xffffffc001543800, drex=0xffffffc0015413c0,
-          phy=0xffffffc001541700, off=0xffffffc001540530, pll=BASE + 0x133ae48)
+          phy=0xffffffc001541700, off=0xffffffc001540530)
 w64(VA['ptr'], DATA); w64(DATA + 0x10, VDD); w64(DATA + 0x18, 806250); w64(DATA + 0x120, 1552000)
 w64(DATA + 0x70, IO + 0x10570000)
 for i in range(4):
@@ -78,9 +80,6 @@ for i in range(4):
 w32(DATA + 0x108, 1); w32(DATA + 0x118, 13); w32(DATA + 0x11c, 837500); w32(DATA + 0x12c, 2)
 w64(DATA + 0x148, sym['exynos7_devfreq_mif_set_freq'])
 for i in range(29): w64(VA['clk'] + 16 * i + 8, CLK + 0x100 * i)
-w64(CLK + 8, sym['samsung_pll145xx_clk_ops']); w64(CLK + 16, HW)
-w64(HW + 0x28, IO + 0x10570000); w64(HW + 0x30, IO + PLL); w64(HW + 0x68, TAB); w32(HW + 0x70, 19)
-u.mem_write(TAB, img[0x133ae48:0x133ae48 + 24 * 19])
 for i, v in enumerate([837500, 812500, 756250, 700000, 662500] + [650000] * 8): w64(VA['opp'] + 24 * i + 16, v)
 w32(VA['off'], 31250)               # the owner's undervolt at the top level
 regs[PLL] = 1 << 31 | 388 << 16 | 3 << 8
@@ -177,21 +176,24 @@ def call(n):
     if n == 'exynos7420_cl_dvfs_stop': S['cl'] = False; return 0
     if n == 'exynos7420_cl_dvfs_start': S['cl'] = True; return 0
     if n == 'clk_set_parent':
-        c, par = ga(0), ga(1); assert c == CLK + 0x600 and par in (CLK, CLK + 0x100)
-        S['mux'] = 'pll' if par == CLK else 'bus0'
+        c, par = ga(0), ga(1); assert c == CLK + 0x600 and par in (MIF_CLK, CLK + 0x100)
+        S['mux'] = 'pll' if par == MIF_CLK else 'bus0'
         if S['mux'] == 'pll':
             assert mmio_r(u, PLL, 4, 0) >> 29 & 1, 'switched to an unlocked PLL'
             S['now'] = (pll_mhz(), S['uv'], snap()); log.append('running %g MHz at %d uV' % S['now'][:2])
         return 0
+    if n == 'kmem_cache_alloc_trace' or n == '__kmalloc':
+        size = ga(2) if n[0] == 'k' else ga(0); a = HEAP + 0x20000 + S['heap']
+        S['heap'] += size + 63 & ~63; u.mem_write(a, bytes(size)); return a
+    if n == 'kstrdup': a = HEAP + 0x20000 + S['heap']; S['heap'] += 64; u.mem_write(a, cstr(ga(0)).encode() + b'\0'); return a
+    if n == 'clk_register_clkdev': S['clk_' + cstr(ga(1))] = ga(0); return 0
     if n == 'clk_set_rate':
-        if ga(0) != CLK: return 0                            # the switching divider
-        rate = ga(1); rows = [struct.unpack('<QIIII', u.mem_read(TAB + 24 * i, 24)) for i in range(19)]
-        assert rate in [r[0] for r in rows], 'rate %d is not in the PLL table' % rate
-        u.reg_write(X[0], HW); u.reg_write(UC_ARM64_REG_PC, sym['samsung_pll145xx_set_rate']); return None
+        return None if ga(0) == MIF_CLK else 0               # only the switching divider is modelled
     return 0
 for n in ('mutex_lock', 'mutex_unlock', '__const_udelay', 'printk', 'regulator_set_voltage', 'regulator_get_voltage',
           'clk_set_parent', 'clk_set_rate', 'clk_prepare', 'clk_unprepare', 'clk_enable', 'clk_disable',
-          'exynos7_devfreq_ccore_set_freq.isra.4', 'exynos7420_set_clkdiv_sclk_hpm'):
+          'clk_prepare_lock', 'clk_prepare_unlock', 'kmem_cache_alloc_trace', '__kmalloc', 'kstrdup', 'kfree',
+          'clk_register_clkdev', 'samsung_clk_add_lookup', 'exynos7_devfreq_ccore_set_freq.isra.4', 'exynos7420_set_clkdiv_sclk_hpm'):
     hooks[sym[n]] = n
 def on_code(uc, addr, size, ud):
     if S['irq']: S['irq'] = False; S['stuck'] = addr; uc.emu_stop(); return
@@ -224,6 +226,11 @@ def write(s):
     r = run(local['mif_write'], 0, HEAP + 0x9000, len(s), 0); assert not held; return r if r < 0 else 0
 def show():
     del seq[:]; run(local['mif_show'], 0, 0); return ''.join(seq)
+
+# the kernel builds the real mif_pll clock itself, as it does at boot
+run(sym['samsung_register_comp_pll'], PLLS, 1); MIF_CLK = S['clk_mif_pll']
+assert cstr(r64(MIF_CLK)) == 'mif_pll' and r64(PLLS) == MIF_CLK and r32(PLLS + 0x70) == 19
+w64(VA['clk'] + 8, MIF_CLK)
 
 tables = lambda: [bytes(u.mem_read(a, n)) for a, n in ((VA['opp'], 312), (VA['drex'] - 0x340, 0x9c0), (TAB, 456), (VA['off'], 52), (DATA + 0x11c, 4))]
 before = tables()

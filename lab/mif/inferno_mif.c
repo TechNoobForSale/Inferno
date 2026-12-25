@@ -48,6 +48,8 @@
 #define VA_OPP		0xffffffc001543800UL	/* devfreq_mif_opp_list[] */
 #define VA_DREX		0xffffffc0015413c0UL	/* dfs_drex_mif_table[] */
 #define VA_PHY		0xffffffc001541700UL	/* dfs_phy_mif_table[] */
+#define VA_PLL		0xffffffc00160bf10UL	/* mif_pll in exynos7420_pll_clks[] */
+#define VA_PLL_ROWS	0xffffffc00153fe48UL	/* table_mif[] */
 #define VA_UV_OFFSET	0xffffffc001540530UL	/* Zero kernel's per level undervolt */
 
 /* struct devfreq_data_mif, offsets from the GPU772 code */
@@ -392,9 +394,8 @@ static int check_kernel(void)
 		{ "exynos7_devfreq_mif_set_freq", 0xffffffc000843034UL },
 		{ "exynos7_devfreq_mif_preset", 0xffffffc000840b1cUL },
 		{ "samsung_pll145xx_set_rate", 0xffffffc0008330bcUL },
-		{ "samsung_pll145xx_clk_ops", 0xffffffc000b639b0UL },
 	};
-	char *clk, *hw;
+	char *pll = (char *)VA_PLL;	/* struct samsung_composite_pll */
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(sym); i++)
@@ -411,14 +412,15 @@ static int check_kernel(void)
 	    phy_row[12] != 0x0860E000 || phy_row[13] != 0x0400060E)
 		return 4;
 
-	clk = *(char **)(VA_MIF_CLK + 8);
-	if (*(unsigned long *)(clk + 8) != sym[3].va)
+	/* the clock devfreq uses must be this PLL, with this rate table */
+	if (*(unsigned long *)pll != *(unsigned long *)(VA_MIF_CLK + 8) ||
+	    *(unsigned long *)(pll + 0x68) != VA_PLL_ROWS ||
+	    *(u32 *)(pll + 0x70) != 19)
 		return 5;
-	hw = *(char **)(clk + 0x10);
-	pll_con = *(void __iomem **)(hw + 0x30);
-	pll_row = *(struct pll_row **)(hw + 0x68);
-	if (*(u32 *)(hw + 0x70) != 19 || pll_row->rate != STOCK_PLL ||
-	    pll_row->p != 3 || pll_row->m != 388 || pll_row->s ||
+	pll_con = *(void __iomem **)(pll + 0x30);
+	pll_row = (struct pll_row *)VA_PLL_ROWS;
+	if (pll_row->rate != STOCK_PLL || pll_row->p != 3 ||
+	    pll_row->m != 388 || pll_row->s ||
 	    ((unsigned long)pll_con & 0xfff) != 0x150)
 		return 6;
 
