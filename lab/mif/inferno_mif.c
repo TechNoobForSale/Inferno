@@ -1,0 +1,476 @@
+/*
+ * Inferno MIF step module for Exynos 7420, GPU772 lab kernel only.
+ *
+ * SPDX-License-Identifier: GPL-2.0
+ *
+ * Runs the memory above 1552 MHz for testing, until told otherwise. It does not
+ * switch the clock itself: it lends the kernel's own switch routine a different
+ * top row (PLL, DREX, PHY, voltage), calls it for "level 0 to level 0" with the
+ * driver's lock held, and puts Samsung's rows back before the lock is released.
+ * So the kernel's tables always hold stock values between steps, and whatever
+ * moves the memory afterwards (thermal, suspend, reboot, rmmod) lands on stock.
+ *
+ * Interface: /proc/inferno_mif
+ *   write "hold"          keep devfreq on its top level (stock 1552)
+ *         "set MHZ UV"    apply a step
+ *         "stock"         back to stock clock, timings and voltage
+ *         "release"       stock, and let devfreq scale again
+ *   read                  live registers, voltage and the counted clock
+ */
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/kallsyms.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+#include <linux/uaccess.h>
+#include <linux/mutex.h>
+#include <linux/hrtimer.h>
+#include <linux/ktime.h>
+#include <linux/delay.h>
+#include <linux/io.h>
+#include <linux/pm_qos.h>
+#include <linux/suspend.h>
+#include <linux/reboot.h>
+#include <linux/regulator/consumer.h>
+#include <mach/apm-exynos.h>
+#include "mif_rows.h"
+
+#define STOCK_KHZ	1552000
+#define STOCK_PLL	3104000000UL
+#define MAX_MHZ		1800	/* typing guard, not a chip limit */
+#define MIN_UV		775000
+#define MAX_UV		900000	/* the PMIC node allows 1000000 */
+#define ID_MIF		3
+
+/* GPU772 addresses. No KASLR; checked against kallsyms and contents at load. */
+#define VA_DATA_PTR	0xffffffc001a36648UL	/* data_mif */
+#define VA_MIF_CLK	0xffffffc001543280UL	/* devfreq_mif_clk[], {name, clk} */
+#define VA_OPP		0xffffffc001543800UL	/* devfreq_mif_opp_list[] */
+#define VA_DREX		0xffffffc0015413c0UL	/* dfs_drex_mif_table[] */
+#define VA_PHY		0xffffffc001541700UL	/* dfs_phy_mif_table[] */
+#define VA_UV_OFFSET	0xffffffc001540530UL	/* Zero kernel's per level undervolt */
+
+/* struct devfreq_data_mif, offsets from the GPU772 code */
+#define D_VDD		0x10
+#define D_OLD_VOLT	0x18
+#define D_VOLT_OFFSET	0x20
+#define D_LOCK		0x28
+#define D_TOPC		0x70
+#define D_DREX		0xa0
+#define D_PHY		0xc0
+#define D_MID		0x108
+#define D_VOLT_MAX	0x11c
+#define D_CUR_FREQ	0x120
+#define D_DENSITY	0x12c
+#define D_SET_FREQ	0x148
+#define F64(off)	(*(unsigned long *)(data + (off)))
+#define F32(off)	(*(u32 *)(data + (off)))
+
+#define PLL_EN		BIT(31)
+#define PLL_LOCK	BIT(29)
+#define PLL_PMS_MASK	0x03ff3f07
+#define PMS(p, m, s)	((m) << 16 | (p) << 8 | (s))
+
+struct opp_row { u64 idx, khz, uv; };
+struct pll_row { u64 rate; u32 p, m, s, k; };
+typedef int (*set_freq_t)(void *data, int target, int old);
+
+static const u32 stock_drex[5] = {
+	0x2323, 0x46588652, 0x4732BBE0, 0x404A0336, 0x4E03 };
+
+static char *data;
+static struct opp_row *opp = (void *)VA_OPP;
+static u32 *drex_row = (void *)VA_DREX;
+static u32 *phy_row = (void *)VA_PHY;
+static struct pll_row *pll_row;
+static void __iomem *pll_con;
+static void __iomem *ppmu[8];
+static set_freq_t set_freq;
+
+static DEFINE_MUTEX(op_lock);
+static union { struct pm_qos_request req; char pad[512]; } qos;
+static bool held;
+static unsigned int applied_mhz;	/* 0 = stock */
+static struct hrtimer lock_guard;
+static bool no_lock;
+static u32 guard_last;
+
+/*
+ * The kernel's PLL code waits for the lock bit without a limit. If a step does
+ * not lock within two ticks, give the PLL its stock setting so that it ends.
+ */
+static enum hrtimer_restart lock_guard_fn(struct hrtimer *t)
+{
+	u32 con = readl_relaxed(pll_con);
+
+	if ((con & PLL_EN) && !(con & PLL_LOCK)) {
+		if (guard_last == con) {
+			con = (con & ~(PLL_PMS_MASK | PLL_EN)) | PMS(3, 388, 0);
+			writel(con, pll_con);
+			writel(con | PLL_EN, pll_con);
+			no_lock = true;
+			con = 0;
+		}
+		guard_last = con;
+	} else {
+		guard_last = 0;
+	}
+	hrtimer_forward_now(t, ktime_set(0, NSEC_PER_MSEC));
+	return HRTIMER_RESTART;
+}
+
+/* The Zero kernel subtracts a per level undervolt; undo it so uv is final. */
+static u64 opp_uv_for(u32 uv)
+{
+	s32 off = *(s32 *)VA_UV_OFFSET;
+
+	return off >= -100000 && off <= 150000 ? uv + off : uv;
+}
+
+/* Caller holds the driver lock and has checked that level 0 is running. */
+static void switch_level0(unsigned int mhz, const struct mif_row *r, u32 uv)
+{
+	struct opp_row old_opp = opp[0];
+	struct pll_row old_pll = *pll_row;
+	u32 old_max = F32(D_VOLT_MAX);
+	u32 old_drex[5], old_con3[2];
+
+	memcpy(old_drex, drex_row, sizeof(old_drex));
+	old_con3[0] = phy_row[12];
+	old_con3[1] = phy_row[13];
+
+	exynos7420_cl_dvfs_stop(ID_MIF, 0);
+	if (r) {
+		opp[0].khz = mhz * 1000;
+		opp[0].uv = opp_uv_for(uv);
+		F32(D_VOLT_MAX) = uv;
+		pll_row->rate = mhz * 2000000UL;
+		pll_row->p = 3;
+		pll_row->m = mhz / 4;
+		pll_row->s = 0;
+		drex_row[0] = r->rfcpb;
+		drex_row[1] = r->row;
+		drex_row[2] = r->data;
+		drex_row[3] = r->power;
+		drex_row[4] = r->fetch;
+		phy_row[12] = r->con3_set1;
+		phy_row[13] = r->con3_set0;
+	}
+	F64(D_OLD_VOLT) = 0;	/* always write the rail */
+
+	no_lock = false;
+	guard_last = 0;
+	hrtimer_start(&lock_guard, ktime_set(0, NSEC_PER_MSEC), HRTIMER_MODE_REL);
+	set_freq(data, 0, 0);
+	hrtimer_cancel(&lock_guard);
+
+	opp[0] = old_opp;
+	*pll_row = old_pll;
+	F32(D_VOLT_MAX) = old_max;
+	memcpy(drex_row, old_drex, sizeof(old_drex));
+	phy_row[12] = old_con3[0];
+	phy_row[13] = old_con3[1];
+
+	/* The voltage loop only knows the stock rows, so it stays off in a step. */
+	if (!r && !F64(D_VOLT_OFFSET))
+		exynos7420_cl_dvfs_start(ID_MIF);
+}
+
+/* True while the hardware still runs the step we applied. */
+static bool step_running(void)
+{
+	return applied_mhz &&
+	       (readl(pll_con) & PLL_PMS_MASK) == PMS(3, applied_mhz / 4, 0);
+}
+
+static int do_stock(void)
+{
+	struct mutex *lock = (struct mutex *)(data + D_LOCK);
+
+	mutex_lock(lock);
+	/* If devfreq has moved since, it already went back to stock rows. */
+	if (F64(D_CUR_FREQ) == STOCK_KHZ && step_running())
+		switch_level0(0, NULL, 0);
+	applied_mhz = 0;
+	mutex_unlock(lock);
+	return 0;
+}
+
+static int do_set(unsigned int mhz, u32 uv)
+{
+	struct mutex *lock = (struct mutex *)(data + D_LOCK);
+	struct mif_row r;
+	int ret = 0;
+
+	if (!held)
+		return -EPERM;
+	if (mhz * 1000 <= STOCK_KHZ || mhz > MAX_MHZ || mhz % 4 ||
+	    uv < MIN_UV || uv > MAX_UV || uv % 6250 || mif_make_row(mhz, &r))
+		return -EINVAL;
+
+	mutex_lock(lock);
+	if (F64(D_CUR_FREQ) != STOCK_KHZ) {
+		ret = -EAGAIN;		/* thermal or a user limit holds it lower */
+	} else {
+		switch_level0(mhz, &r, uv);
+		if (no_lock) {
+			switch_level0(0, NULL, 0);
+			applied_mhz = 0;
+			ret = -EIO;
+		} else {
+			applied_mhz = mhz;
+		}
+	}
+	mutex_unlock(lock);
+	return ret;
+}
+
+static int do_hold(void)
+{
+	int i;
+
+	if (!held) {
+		memset(&qos, 0, sizeof(qos));
+		pm_qos_add_request(&qos.req, PM_QOS_BUS_THROUGHPUT, STOCK_KHZ);
+		held = true;
+	}
+	for (i = 0; i < 50 && F64(D_CUR_FREQ) != STOCK_KHZ; i++)
+		msleep(20);
+	return F64(D_CUR_FREQ) == STOCK_KHZ ? 0 : -EAGAIN;
+}
+
+static void do_release(void)
+{
+	do_stock();
+	if (held) {
+		pm_qos_remove_request(&qos.req);
+		held = false;
+	}
+}
+
+/*
+ * Counts the memory controller's own clock cycles against the system timer.
+ * The driver stops and clears this counter ten times a second, so take the
+ * median of eleven 1 ms windows. Independent of what the PLL claims.
+ */
+static u32 count_khz(void __iomem *base)
+{
+	u32 v[11], x;
+	int i, j;
+
+	for (i = 0; i < ARRAY_SIZE(v); i++) {
+		unsigned long flags;
+		u32 c0, c1;
+		ktime_t t0, t1;
+		s64 ns;
+
+		local_irq_save(flags);
+		c0 = readl(base + 0x48);
+		t0 = ktime_get();
+		local_irq_restore(flags);
+		udelay(1000);
+		local_irq_save(flags);
+		c1 = readl(base + 0x48);
+		t1 = ktime_get();
+		local_irq_restore(flags);
+		ns = ktime_to_ns(ktime_sub(t1, t0));
+		x = c1 > c0 && ns > 0 ? (u32)((u64)(c1 - c0) * 1000000 / ns) : 0;
+		for (j = i; j > 0 && v[j - 1] > x; j--)
+			v[j] = v[j - 1];
+		v[j] = x;
+	}
+	return v[ARRAY_SIZE(v) / 2];
+}
+
+static int mif_show(struct seq_file *m, void *unused)
+{
+	u32 con, sel, stat, div;
+	void __iomem *topc;
+	int i;
+
+	mutex_lock(&op_lock);
+	topc = (void __iomem *)F64(D_TOPC);
+	con = readl(pll_con);
+	sel = readl(topc + 0x214);
+	stat = readl(topc + 0x414);
+	div = ((con >> 8) & 0x3f) << (con & 7);
+	seq_printf(m, "step=%u running=%d held=%d devfreq_khz=%lu\n",
+		   applied_mhz, step_running(), held, F64(D_CUR_FREQ));
+	seq_printf(m, "pll_con=%08x p=%u m=%u s=%u lock=%u pll_khz=%u sel=%08x stat=%08x\n",
+		   con, (con >> 8) & 0x3f, (con >> 16) & 0x3ff, con & 7,
+		   !!(con & PLL_LOCK),
+		   div ? ((con >> 16) & 0x3ff) * 12000 / div : 0, sel, stat);
+	for (i = 0; i < 4; i++) {
+		void __iomem *d = ((void __iomem **)(data + D_DREX))[i];
+		void __iomem *p = ((void __iomem **)(data + D_PHY))[i];
+
+		seq_printf(m, "ch%d=%02x %08x %08x %08x %08x con0=%08x con3=%08x\n",
+			   i, readl(d + 0x20) & 0xff, readl(d + 0x34),
+			   readl(d + 0x38), readl(d + 0x3c), readl(d + 0x4c),
+			   readl(p + 0xb8), readl(p + 0xc4));
+	}
+	seq_printf(m, "vdd_mif_uv=%d asked_uv=%lu undervolt_uv=%d\n",
+		   regulator_get_voltage((struct regulator *)F64(D_VDD)),
+		   F64(D_OLD_VOLT), *(s32 *)VA_UV_OFFSET);
+	seq_puts(m, "counted_khz=");
+	for (i = 0; i < 8; i++)
+		seq_printf(m, "%u%c", count_khz(ppmu[i]), i < 7 ? ' ' : '\n');
+	mutex_unlock(&op_lock);
+	return 0;
+}
+
+static ssize_t mif_write(struct file *f, const char __user *ub, size_t n,
+			 loff_t *pos)
+{
+	char buf[48];
+	unsigned int mhz, uv;
+	int ret = 0;
+
+	if (n >= sizeof(buf))
+		return -EINVAL;
+	if (copy_from_user(buf, ub, n))
+		return -EFAULT;
+	buf[n] = 0;
+
+	mutex_lock(&op_lock);
+	if (!strncmp(buf, "hold", 4))
+		ret = do_hold();
+	else if (!strncmp(buf, "stock", 5))
+		ret = do_stock();
+	else if (!strncmp(buf, "release", 7))
+		do_release();
+	else if (sscanf(buf, "set %u %u", &mhz, &uv) == 2)
+		ret = do_set(mhz, uv);
+	else
+		ret = -EINVAL;
+	mutex_unlock(&op_lock);
+	return ret ? ret : n;
+}
+
+static int mif_open(struct inode *i, struct file *f)
+{
+	return single_open(f, mif_show, NULL);
+}
+
+static const struct file_operations mif_fops = {
+	.owner = THIS_MODULE,
+	.open = mif_open,
+	.read = seq_read,
+	.write = mif_write,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+static int pm_event(struct notifier_block *nb, unsigned long ev, void *v)
+{
+	if (ev == PM_SUSPEND_PREPARE || ev == PM_HIBERNATION_PREPARE) {
+		mutex_lock(&op_lock);
+		do_release();
+		mutex_unlock(&op_lock);
+	}
+	return NOTIFY_OK;
+}
+
+static int reboot_event(struct notifier_block *nb, unsigned long ev, void *v)
+{
+	mutex_lock(&op_lock);
+	do_release();
+	mutex_unlock(&op_lock);
+	return NOTIFY_OK;
+}
+
+static struct notifier_block pm_nb = { .notifier_call = pm_event };
+static struct notifier_block reboot_nb = {
+	.notifier_call = reboot_event,
+	.priority = 100,	/* before the MIF driver's own, which slows down */
+};
+
+/* Refuse to run on anything but the kernel this was written for. */
+static int check_kernel(void)
+{
+	static const struct { const char *name; unsigned long va; } sym[] = {
+		{ "exynos7_devfreq_mif_set_freq", 0xffffffc000843034UL },
+		{ "exynos7_devfreq_mif_preset", 0xffffffc000840b1cUL },
+		{ "samsung_pll145xx_set_rate", 0xffffffc0008330bcUL },
+		{ "samsung_pll145xx_clk_ops", 0xffffffc000b639b0UL },
+	};
+	char *clk, *hw;
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(sym); i++)
+		if (kallsyms_lookup_name(sym[i].name) != sym[i].va)
+			return 1;
+
+	data = *(char **)VA_DATA_PTR;
+	if (!data || F64(D_SET_FREQ) != sym[0].va)
+		return 2;
+	if (F32(D_MID) != 1 || F32(D_DENSITY) == 3)
+		return 3;	/* not Samsung 8 Gb dies: other tables apply */
+	if (opp[0].khz != STOCK_KHZ || opp[1].khz != 1464000 ||
+	    memcmp(drex_row, stock_drex, sizeof(stock_drex)) ||
+	    phy_row[12] != 0x0860E000 || phy_row[13] != 0x0400060E)
+		return 4;
+
+	clk = *(char **)(VA_MIF_CLK + 8);
+	if (*(unsigned long *)(clk + 8) != sym[3].va)
+		return 5;
+	hw = *(char **)(clk + 0x10);
+	pll_con = *(void __iomem **)(hw + 0x30);
+	pll_row = *(struct pll_row **)(hw + 0x68);
+	if (*(u32 *)(hw + 0x70) != 19 || pll_row->rate != STOCK_PLL ||
+	    pll_row->p != 3 || pll_row->m != 388 || pll_row->s ||
+	    ((unsigned long)pll_con & 0xfff) != 0x150)
+		return 6;
+
+	set_freq = (set_freq_t)sym[0].va;
+	return 0;
+}
+
+static int __init inferno_mif_init(void)
+{
+	static const u32 ppmu_pa[8] = {
+		0x10830000, 0x10860000, 0x10930000, 0x10960000,
+		0x10A30000, 0x10A60000, 0x10B30000, 0x10B60000 };
+	int i, bad = check_kernel();
+
+	if (bad) {
+		pr_err("inferno_mif: kernel check %d failed, not loading\n", bad);
+		return -(200 + bad);	/* dmesg is closed on this ROM, miflab prints it */
+	}
+	hrtimer_init(&lock_guard, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	lock_guard.function = lock_guard_fn;
+	for (i = 0; i < 8; i++) {
+		ppmu[i] = ioremap(ppmu_pa[i], SZ_1K);
+		if (!ppmu[i])
+			goto err;
+	}
+	if (!proc_create("inferno_mif", 0600, NULL, &mif_fops))
+		goto err;
+	register_pm_notifier(&pm_nb);
+	register_reboot_notifier(&reboot_nb);
+	return 0;
+err:
+	while (--i >= 0)
+		iounmap(ppmu[i]);
+	return -ENOMEM;
+}
+
+static void __exit inferno_mif_exit(void)
+{
+	int i;
+
+	remove_proc_entry("inferno_mif", NULL);
+	unregister_reboot_notifier(&reboot_nb);
+	unregister_pm_notifier(&pm_nb);
+	mutex_lock(&op_lock);
+	do_release();
+	mutex_unlock(&op_lock);
+	for (i = 0; i < 8; i++)
+		iounmap(ppmu[i]);
+}
+
+module_init(inferno_mif_init);
+module_exit(inferno_mif_exit);
+MODULE_LICENSE("GPL");
+MODULE_AUTHOR("Inferno project");
+MODULE_DESCRIPTION("Exynos 7420 MIF overclock test steps (GPU772)");
