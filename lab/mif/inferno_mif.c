@@ -17,7 +17,8 @@
  *         "cap KHZ"       hold devfreq on one of Samsung's lower levels, 0 = off
  *         "gpucap 0"      stop the GPU driver limiting the RAM to 1464 MHz from
  *                         700 MHz GPU on; "gpucap 1" puts that rule back
- *         "osc"           let the RAM chips time their own clock, see do_osc()
+ *         "heat 0"        let the RAM stay fast up to its own heat level 4 instead
+ *                         of 3, "heat 1" is Samsung's rule again
  *         "release"       stock, and let devfreq scale again
  *   read                  live registers, voltage and the counted clock
  */
@@ -33,6 +34,7 @@
 #include <linux/delay.h>
 #include <linux/io.h>
 #include <linux/pm_qos.h>
+#include <linux/workqueue.h>
 #include <linux/suspend.h>
 #include <linux/reboot.h>
 #include <linux/regulator/consumer.h>
@@ -41,7 +43,7 @@
 
 #define STOCK_KHZ	1552000
 #define STOCK_PLL	3104000000UL
-#define MAX_MHZ		1800	/* typing guard, not a chip limit */
+#define MAX_MHZ		1904	/* typing guard, not a chip limit */
 #define MIN_UV		775000
 #define MAX_UV		900000	/* the PMIC node allows 1000000 */
 #define ID_MIF		3
@@ -59,6 +61,8 @@
 #define KB_PLATFORM	0x1d50
 #define PF_MIF_MAX	0x1a0			/* 1464000, 0 = no rule */
 #define PF_MIF_MAX_BASE	0x1a4			/* from this GPU clock on */
+#define VA_HEAT		0xffffffc001542758UL	/* devfreq_mif_thermal_work */
+#define HT_LEVELS	0x78			/* u32[8], from the RAM chips' MR4 */
 #define VA_UV_OFFSET	0xffffffc001540530UL	/* Zero kernel's per level undervolt */
 
 /* struct devfreq_data_mif, offsets from the GPU772 code */
@@ -69,7 +73,6 @@
 #define D_TOPC		0x70
 #define D_DREX		0xa0
 #define D_PHY		0xc0
-#define D_VTMON		0xe0
 #define D_MID		0x108
 #define D_VOLT_MAX	0x11c
 #define D_CUR_FREQ	0x120
@@ -102,8 +105,7 @@ static set_freq_t set_freq;
 static DEFINE_MUTEX(op_lock);
 static union { struct pm_qos_request req; char pad[512]; } qos;
 static union { struct pm_qos_request req; char pad[512]; } cap_qos;
-static bool held, capped, gpu_rule_off;
-static u32 osc_count[4], osc_mode;	/* sixteen runs; 1 = stops by itself, 2 = 4096 clocks */
+static bool held, capped, gpu_rule_off, heat_rule_off;
 static unsigned int applied_mhz;	/* 0 = stock */
 static struct hrtimer lock_guard;
 static bool no_lock;
@@ -296,10 +298,60 @@ static int do_gpu_rule(bool off)
 	return 0;
 }
 
+static u32 heat_level(void)
+{
+	const u32 *lv = (const u32 *)(VA_HEAT + HT_LEVELS);
+	u32 max = 0;
+	int i;
+
+	for (i = 0; i < 8; i++)
+		max = max(max, lv[i]);
+	return max;
+}
+
+/*
+ * From level 4 the RAM chips ask for twice the refresh. The kernel gives them
+ * that and also limits the clock to level 1 (1464 MHz). Run its own check, but
+ * let "level 1" read as the top clock while the last level seen was 4 or lower.
+ * Refresh stays Samsung's. From level 5 the limit works as before.
+ */
+static work_func_t heat_check;
+
+static void heat_check_moved(struct work_struct *work)
+{
+	bool lift = !capped && heat_level() <= 4;
+
+	if (lift)
+		opp[1].khz = STOCK_KHZ;
+	heat_check(work);
+	if (lift)
+		opp[1].khz = 1464000;
+}
+
+static int do_heat_rule(bool off)
+{
+	struct delayed_work *w = (struct delayed_work *)VA_HEAT;
+
+	if (off == heat_rule_off)
+		return 0;
+	if (off) {
+		heat_check = (work_func_t)kallsyms_lookup_name("exynos7_devfreq_thermal_monitor");
+		if (!heat_check || w->work.func != heat_check)
+			return -ENODEV;
+		w->work.func = heat_check_moved;
+	} else {
+		w->work.func = heat_check;
+	}
+	heat_rule_off = off;
+	flush_delayed_work(w);	/* takes effect now; none of our code still runs */
+	return 0;
+}
+
 static void do_release(void)
 {
 	do_stock();
 	do_gpu_rule(false);
+	do_heat_rule(false);
 	if (capped) {
 		pm_qos_remove_request(&cap_qos.req);
 		capped = false;
@@ -344,109 +396,6 @@ static u32 count_khz(void __iomem *base)
 	return v[ARRAY_SIZE(v) / 2];
 }
 
-/*
- * LPDDR4 chips have an oscillator of their own (JEDEC "DQS interval oscillator").
- * It counts for a fixed number of the clocks that arrive at the chip's CK pins.
- * It ticks at its own pace, so a faster RAM clock gives a lower count, in exact
- * proportion, and only if that clock really reaches the chip.
- *
- * Command encoding: the MRR (type 9) the driver uses for MR4, and MPC (type 3)
- * from Samsung's Exynos 7 LPDDR4 start-up code in coreboot.
- */
-#define DIRECT_CMD	0x10
-#define MR_STATUS	0x54
-/* register number: low three bits in 12:10, the rest from bit 16 (MR22 = 0x21800) */
-#define MR(n)		(((n) & 7) << 10 | ((n) >> 3) << 16)
-#define MRR(n)		(0x09000000 | MR(n))
-#define MRW(n, v)	(MR(n) | (v) << 2)
-#define MPC(op)		(0x03000000 | (op) << 2)
-#define OSC_START	0x4b
-#define OSC_STOP	0x4d
-#define VT_CON		0x14
-#define VT_STATUS	0x64
-#define VT_PERIODIC	(BIT(28) | BIT(17))
-
-static u32 osc_read(void __iomem *d)
-{
-	u32 lo, hi;
-
-	writel(MRR(18), d + DIRECT_CMD);
-	lo = readl(d + MR_STATUS) & 0xff;
-	writel(MRR(19), d + DIRECT_CMD);
-	hi = readl(d + MR_STATUS) & 0xff;
-	return hi << 8 | lo;
-}
-
-static u32 osc_run(void __iomem *d, unsigned int us)
-{
-	writel(MPC(OSC_START), d + DIRECT_CMD);
-	udelay(us);
-	return osc_read(d);
-}
-
-static int vtmon_idle(void __iomem *vt)
-{
-	int i;
-
-	for (i = 0; i < 1000; i++) {
-		if (!(readl(vt + VT_STATUS) & 0x1f))
-			return 0;
-		udelay(1);
-	}
-	return -EBUSY;
-}
-
-static int do_osc(void)
-{
-	struct mutex *lock = (struct mutex *)(data + D_LOCK);
-	void __iomem **vt = (void __iomem **)(data + D_VTMON);
-	void __iomem **drex = (void __iomem **)(data + D_DREX);
-	u32 periodic[4];
-	int i, j, ret = 0;
-
-	mutex_lock(lock);	/* the driver reads MR4 under this lock */
-	/* pause the hardware's own mode register traffic, as a switch does */
-	for (i = 0; i < 4; i++) {
-		u32 con = readl(vt[i] + VT_CON);
-
-		periodic[i] = con & VT_PERIODIC;
-		writel(con & ~VT_PERIODIC, vt[i] + VT_CON);
-		if (vtmon_idle(vt[i]))
-			ret = -EBUSY;
-	}
-	osc_mode = 0;
-	for (i = 0; i < 4 && !ret; i++) {
-		void __iomem *d = drex[i];
-		u32 a = osc_run(d, 15), b = osc_run(d, 30), sum = 0;
-		u32 diff = a > b ? a - b : b - a, mode = 1;
-
-		if (!a || !b) {
-			ret = -EIO;
-			break;
-		}
-		/* Longer wait, higher count: no automatic stop is set (MR23 = 0) */
-		if (diff > a / 16 + 4) {
-			writel(MPC(OSC_STOP), d + DIRECT_CMD);
-			udelay(1);
-			writel(MRW(23, 0x80), d + DIRECT_CMD);
-			udelay(1);
-			mode = 2;
-		}
-		for (j = 0; j < 16; j++)
-			sum += osc_run(d, 15);
-		if (mode == 2) {
-			writel(MRW(23, 0), d + DIRECT_CMD);
-			udelay(1);
-		}
-		osc_count[i] = sum;
-		osc_mode = mode;
-	}
-	for (i = 0; i < 4; i++)
-		writel(readl(vt[i] + VT_CON) | periodic[i], vt[i] + VT_CON);
-	mutex_unlock(lock);
-	return ret;
-}
-
 static int mif_show(struct seq_file *m, void *unused)
 {
 	u32 con, sel, stat, div;
@@ -477,9 +426,9 @@ static int mif_show(struct seq_file *m, void *unused)
 	seq_printf(m, "vdd_mif_uv=%d asked_uv=%lu undervolt_uv=%d\n",
 		   regulator_get_voltage((struct regulator *)F64(D_VDD)),
 		   F64(D_OLD_VOLT), *(s32 *)VA_UV_OFFSET);
-	seq_printf(m, "gpu_rule=%s osc_mode=%u osc=%u %u %u %u\n",
-		   gpu_rule_off ? "off" : "on", osc_mode, osc_count[0],
-		   osc_count[1], osc_count[2], osc_count[3]);
+	seq_printf(m, "gpu_rule=%s heat_rule=%s heat_level=%u\n",
+		   gpu_rule_off ? "off" : "on", heat_rule_off ? "moved" : "stock",
+		   heat_level());
 	seq_puts(m, "dll=");	/* PHY delay line: control, lock value in 16:8 */
 	for (i = 0; i < 4; i++) {
 		void __iomem *p = ((void __iomem **)(data + D_PHY))[i];
@@ -511,8 +460,8 @@ static ssize_t mif_write(struct file *f, const char __user *ub, size_t n,
 		ret = do_hold();
 	else if (!strncmp(buf, "stock", 5))
 		ret = do_stock();
-	else if (!strncmp(buf, "osc", 3))
-		ret = do_osc();
+	else if (sscanf(buf, "heat %u", &mhz) == 1)
+		ret = do_heat_rule(!mhz);
 	else if (sscanf(buf, "cap %u", &mhz) == 1)
 		ret = do_cap(mhz);
 	else if (sscanf(buf, "gpucap %u", &mhz) == 1)

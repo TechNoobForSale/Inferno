@@ -124,8 +124,8 @@ static long get_num(const char *path)
 }
 
 /*
- * The RAM sits on top of the processor and reports its own temperature. From
- * level 4 the kernel takes it off 1552 MHz, so the test must not cook it: the
+ * The RAM sits on top of the processor and reports its own temperature, and
+ * the kernel slows it down when it gets hot. So the test must not cook it: the
  * CPU runs at a low clock and the threads rest above HOT.
  */
 #define HOT	65
@@ -298,7 +298,7 @@ static int hottest(void)
 	return max;
 }
 
-/* the RAM chips' own report: 3 is normal, 4 and up means hot */
+/* the RAM chips' own report: 3 is normal, 4 wants twice the refresh, 5 is too hot */
 static int ram_level(void)
 {
 	static const char *n[] = { "0_0", "0_1", "1_0", "1_1", "2_0", "2_1", "3_0", "3_1" };
@@ -652,7 +652,7 @@ static void show(const struct result *r, const struct result *s)
 		say("  read %.2f  write %.2f  copy %.2f GB/s  latency %.1f ns\n", r->rd, r->wr, r->cp, r->ns);
 	if (r->gpu_mhz > 0)
 		say("  (GPU at %d MHz plus the big cores)\n", r->gpu_mhz);
-	say("  %llu wrong in %.0f GB, hottest sensor %d C, battery %.1f C, RAM heat level %d (4 is hot)\n",
+	say("  %llu wrong in %.0f GB, hottest sensor %d C, battery %.1f C, RAM heat level %d (limit 5)\n",
 	    (unsigned long long)r->bad, r->gb, r->hot, r->batt / 10.0, r->level);
 	if (r->left_at)
 		say("  the kernel lowered the RAM to %d MHz\n", r->left_at);
@@ -682,6 +682,9 @@ static int prepare(void)
 	gpu_full = !r;
 	if (r)
 		say("The GPU rule stays on (%s), so the GPU runs slower.\n", strerror(-r));
+	r = proc_write("heat 0");
+	if (r)
+		say("The kernel still slows the RAM from heat level 4 (%s).\n", strerror(-r));
 	/* this kernel is older than MemAvailable */
 	long avail = 0, kb;
 	char line[128];
@@ -750,10 +753,10 @@ static int step(unsigned mhz, unsigned uv, int secs, const struct result *stock)
  * Is the step real? Samsung's own steps are the yardstick: they are measured
  * the same way, in turns, so heat and drift hit all of them alike.
  *
- * 1. The oscillator inside each RAM chip counts for a fixed number of the
- *    clocks that reach the chip. Count at 1552 / count here * 1552 = the clock
- *    the chip sees. A speed that is only claimed stays at 1552.
- * 2. Bandwidth with the GPU at full clock and its 1464 MHz rule off.
+ * 1. The delay line in the RAM interface, which makes the clock for the RAM,
+ *    locks to the length of one clock pulse: at the same voltage, 3 % faster
+ *    gives a 3 % lower value.
+ * 2. Bandwidth with the GPU at full clock.
  */
 #define PTS 4
 
@@ -788,27 +791,20 @@ static int proof(int mhz, unsigned uv)
 {
 	enum { R1 = 10, R2 = 5 };
 	const int pt[PTS] = { 1264, 1464, 1552, mhz };
-	double chip[PTS][R1], bw[PTS][3][R2], m, e;
+	double bw[PTS][3][R2], m, e;
 	struct result info[PTS] = { 0 };
 	char t[LIVE];
-	double line[PTS][R1], raw[PTS] = { 0 };
+	double line[PTS][R1];
 	int r = 0;
 
-	say("1. The clock that the RAM chips count themselves\n");
+	say("1. Length of a clock pulse at the RAM interface (shorter = faster; voltage counts too)\n");
 	for (int k = 0; k < R1 && !r; k++) {
-		double c[PTS];
 		for (int j = 0; j < PTS && !r; j++) {
 			int i = k & 1 ? PTS - 1 - j : j;
-			unsigned o[4] = { 0 };
 			const char *p;
 			r = go_to(pt[i], uv);
 			if (r) {
 				say("  %d MHz refused: %s\n", pt[i], strerror(-r));
-				break;
-			}
-			r = proc_write("osc");
-			if (r) {
-				say("  The RAM chips gave no count: %s\n", strerror(-r));
 				break;
 			}
 			proc_read(t, sizeof t);
@@ -827,28 +823,9 @@ static int proof(int mhz, unsigned uv)
 				if (logfd >= 0)
 					(void)!write(logfd, t, strlen(t));
 			}
-			if ((p = strstr(t, " osc=")))
-				sscanf(p, " osc=%u %u %u %u", &o[0], &o[1], &o[2], &o[3]);
-			c[i] = (double)o[0] + o[1] + o[2] + o[3];
-			if (c[i] <= 0)
-				r = -EIO;
-			raw[i] += c[i] / R1 / 64;
 		}
-		for (int i = 0; i < PTS && !r; i++)
-			chip[i][k] = 1552 * c[2] / c[i];
 	}
-	/* 1264 is Samsung's and real, so an unchanged count there means no live count */
-	if (!r && fabs(raw[0] / raw[2] - 1) < 0.05)
-		say("  No live count (always %.1f), so this part proves nothing.\n", raw[2]);
-	else
-		for (int i = 0; i < PTS && !r; i++) {
-			stats(chip[i], R1, &m, &e);
-			say("  set %d: counter %.1f, RAM chips %.1f MHz (+-%.1f), count %.1f%s\n", pt[i],
-			    info[i].counted, m, e, raw[i], i == 2 ? "  <- reference" :
-			    i < 2 ? "  <- Samsung's own step" : "  <- the overclock");
-		}
 	if (!r) {
-		say("  Delay line (one clock pulse, shorter = faster; the voltage counts too):\n");
 		for (int i = 0; i < PTS; i++) {
 			double g[R1];
 			for (int k = 0; k < R1; k++)

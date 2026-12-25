@@ -38,9 +38,8 @@ def cstr(a):
 
 # ---- hardware model -------------------------------------------------------
 regs, log, seq = {}, [], []
-S = dict(mux='pll', uv=806250, time=0, lockmax=1800, spin=0, locked={}, cl=True, now=None, irq=False, heap=0)
+S = dict(mux='pll', uv=806250, time=0, lockmax=1904, spin=0, locked={}, cl=True, now=None, irq=False, heap=0, heat=3)
 PLL = 0x10570150
-MR = dict(auto=0xc0, mr23=[0xc0] * 4, start=[None] * 4, stop=[None] * 4, out=[0] * 4)     # the RAM chips' oscillator, 1.1 GHz
 def pll_mhz():
     c = regs[PLL]; return 24 * (c >> 16 & 0x3ff) / ((c >> 8 & 63) << (c & 7)) / 2
 def mmio_r(uc, off, size, ud):
@@ -55,25 +54,9 @@ def mmio_r(uc, off, size, ud):
         return int(S['time'] * pll_mhz() / 2) & 0xffffffff          # counter at half MIF
     if off in (0x10570414, 0x10571008): return 0
     if off & 0xfffff == 0x51000: return 1 << 20
-    if off & 0xfffff == 0x54 and 0x10800000 <= off < 0x10c00000: return MR['out'][(off >> 20) - 0x108]
+    if off & 0xfffff == 0x54 and 0x10800000 <= off < 0x10c00000: return S['heat']
     return regs.get(off, 0)
-def direct(ch, v):
-    kind, mr = v >> 24, v >> 10 & 7 | (v >> 16 & 7) << 3
-    assert mr in {0: (2, 11, 13, 22, 23), 3: (0, 1), 9: (4, 18, 19)}[kind], (hex(v), mr)    # nothing else may be touched
-    assert not regs.get(0x10890014 + ch * 0x100000, 0) & 0x10020000 or v in (0x09001000, 0x09101000) or kind == 0
-    if kind == 3:
-        op = v >> 2 & 0xff
-        if op == 0x4b: MR['start'][ch], MR['stop'][ch] = S['time'], None
-        elif op == 0x4d: assert MR['mr23'][ch] == 0, 'stop with automatic stop set'; MR['stop'][ch] = S['time']
-        else: raise AssertionError('unknown MPC')
-    elif kind == 9 and mr == 4: MR['out'][ch] = 1
-    elif kind == 9:
-        n = MR['mr23'][ch]; ns = ((S['time'] if MR['stop'][ch] is None else MR['stop'][ch]) - MR['start'][ch]) * 1000
-        if n: ns = min(ns, {0: n * 16, 1: 2048, 2: 4096, 3: 8192}[n >> 6] / S['khz_mhz']() * 1000)
-        c = int(ns * 1.1) & 0xffff; MR['out'][ch] = c >> 8 if mr == 19 else c & 255
-    elif mr == 23: MR['mr23'][ch] = v >> 2 & 0xff
 def mmio_w(uc, off, size, v, ud):
-    if off & 0xff0fffff == 0x10000010 and 0x10800000 <= off < 0x10c00000: direct((off >> 20) - 0x108, v)
     if off == PLL:
         assert S['mux'] == 'bus0', 'PLL touched while the memory runs from it'
         v &= ~(1 << 29)
@@ -164,7 +147,6 @@ def snap():
     return [(d(i, 0x20) & 255, d(i, 0x34), d(i, 0x38), d(i, 0x3c), d(i, 0x4c), d(i, 0x200c4) & 0xfff) for i in range(4)]
 held = []
 def QOS(v): S['cap'] = v
-S['khz_mhz'] = pll_mhz
 def call(n):
     """returns the value for x0, or None to run the real code"""
     if n in ('mutex_lock', 'mutex_unlock'):
@@ -197,6 +179,9 @@ def call(n):
     if n == 'pm_qos_update_request': log.append('qos update %d' % (ga(1) & 0xffffffff)); QOS(ga(1) & 0xffffffff); return 0
     if n == 'regulator_set_voltage':
         S['uv'] = ga(1) & 0xffffffff; log.append('volt %d (mux %s)' % (S['uv'], S['mux'])); return 0
+    if n == 'update_devfreq': log.append('devfreq limit %d' % r64(HEAT + 0xa0)); return 0
+    if n == 'mod_delayed_work_on': assert ga(2) == HEAT; return 0
+    if n == 'flush_delayed_work': assert ga(0) == HEAT and held in ([], [local['op_lock']]); S['flush'] = S.get('flush', 0) + 1; return 0
     if n == 'regulator_get_voltage': return S['uv']
     if n == 'exynos7420_cl_dvfs_stop': S['cl'] = False; return 0
     if n == 'exynos7420_cl_dvfs_start': S['cl'] = True; return 0
@@ -218,7 +203,7 @@ def call(n):
 for n in ('mutex_lock', 'mutex_unlock', '__const_udelay', 'printk', 'regulator_set_voltage', 'regulator_get_voltage',
           'clk_set_parent', 'clk_set_rate', 'clk_prepare', 'clk_unprepare', 'clk_enable', 'clk_disable',
           'clk_prepare_lock', 'clk_prepare_unlock', 'kmem_cache_alloc_trace', '__kmalloc', 'kstrdup', 'kfree',
-          'clk_register_clkdev', 'samsung_clk_add_lookup', 'exynos7_devfreq_ccore_set_freq.isra.4', 'exynos7420_set_clkdiv_sclk_hpm'):
+          'update_devfreq', 'mod_delayed_work_on', 'exynos_ss_printk', 'pm_qos_request_active', 'clk_register_clkdev', 'samsung_clk_add_lookup', 'exynos7_devfreq_ccore_set_freq.isra.4', 'exynos7420_set_clkdiv_sclk_hpm'):
     hooks[sym[n]] = n
 def on_code(uc, addr, size, ud):
     if S['irq']: S['irq'] = False; S['stuck'] = addr; uc.emu_stop(); return
@@ -267,10 +252,10 @@ assert run(local['inferno_mif_init']) == 0, log
 assert write('set 1600 850000') < 0 and S['now'] is None            # refused without hold
 assert write('hold') == 0 and log == ['qos 1552000']
 S['cl'] = True
-for bad in ('set 1552 837500', 'set 1602 837500', 'set 1804 837500', 'set 1600 906250', 'set 1600 837000', 'set 1600 700000', 'junk'):
+for bad in ('set 1552 837500', 'set 1602 837500', 'set 1908 837500', 'set 1600 906250', 'set 1600 837000', 'set 1600 700000', 'junk'):
     assert write(bad) < 0 and S['now'] is None, bad
 stock_row = (0x23, 0x46588652, 0x4732BBE0, 0x404A0336, 0x4E03, 0x60E)
-for mhz in list(range(1556, 1801, 4)):
+for mhz in list(range(1556, 1905, 4)):
     uv = 837500 if mhz <= 1600 else 875000
     assert write('set %d %d' % (mhz, uv)) == 0, (mhz, log)
     got, v, rows = S['now']; assert (got, v) == (mhz, uv) and not S['cl'], S['now']
@@ -279,28 +264,34 @@ for mhz in list(range(1556, 1801, 4)):
     same()
     if mhz % 48 == 32 or mhz == 1600: print(mhz, 'MHz', uv, 'uV', ' '.join('%X' % x for x in rows[0][:5]))
 text = show(); print(text)
-assert 'step=1800 running=1' in text and 'counted_khz=900' in text
+assert 'step=1904 running=1' in text and 'counted_khz=952' in text
 assert write('stock') == 0 and S['now'] == (1552, 806250, [stock_row] * 4) and S['cl']; same()
 S['now'] = None; assert write('stock') == 0 and S['now'] is None     # nothing to do twice
 
-# the RAM chips' own count, with and without automatic stop, at stock and at a step
 PF, KB = HEAP + 0xb000, HEAP + 0xc000
-def osc():
-    r = write('osc'); assert r == 0, r
-    m = re.search(r'osc_mode=(\d) osc=(\d+) (\d+) (\d+) (\d+)', show()); return [int(x) for x in m.groups()]
-for i in range(4): regs[0x10890014 + i * 0x100000] = 0x10020001
-for mr23, mode in ((0xc0, 1), (0, 2)):
-    MR['mr23'] = [mr23] * 4
-    a = osc(); assert write('set 1600 837500') == 0; b = osc(); assert write('stock') == 0
-    assert a[0] == b[0] == mode and MR['mr23'] == [mr23] * 4, (a, b, MR)
-    print('chip clock from its own count, mode %d: %.1f MHz' % (mode, 1552 * a[1] / b[1])); assert abs(1552 * a[1] / b[1] - 1600) < 1
-    assert all(regs[0x10890014 + i * 0x100000] == 0x10020001 for i in range(4))
 # the GPU driver's 1464 MHz rule, off and back on
 assert write('gpucap 0') == -19
 u.mem_write(PF + 0x1a0, struct.pack('<II', 1464000, 700)); w64(0xffffffc001700c18, KB); w64(KB + 0x1d50, PF)
 assert write('gpucap 0') == 0 and r32(PF + 0x1a0) == 0 and log == ['qos update 2147483647'] and 'gpu_rule=off' in show()
 assert write('gpucap 0') == 0 and write('gpucap 1') == 0 and r32(PF + 0x1a0) == 1464000
 assert write('gpucap 0') == 0
+# the RAM heat rule: the kernel's own check runs, with the limit moved from level 4 to 5
+HEAT, CHECK = 0xffffffc001542758, sym['exynos7_devfreq_thermal_monitor']
+w64(HEAT + 0x18, CHECK); w32(HEAT + 0x98, 500); w64(HEAT + 0xa0, 1552000); w64(DATA + 8, HEAP + 0xd000)
+def poll(level):
+    S['heat'] = level; del log[:]; run(r64(HEAT + 0x18), HEAT); assert not held; same()
+    assert [r32(HEAT + 0x78 + 4 * i) for i in range(8)] == [level] * 8
+    ref = {3: 0xc005d, 4: 0x6002e, 5: 0x30017, 6: 0x30017}[level]                 # refresh always follows the chips
+    assert all(regs[0x10800030 + i * 0x100000] == ref for i in range(4)), regs[0x10800030]
+    return r64(HEAT + 0xa0)
+assert [poll(x) for x in (3, 4, 3)] == [1552000, 1464000, 1552000]               # Samsung's rule
+assert write('heat 0') == 0 and r64(HEAT + 0x18) == local['heat_check_moved'] and 'heat_rule=moved heat_level=3' in show()
+assert [poll(x) for x in (3, 4, 4)] == [1552000] * 3                             # moved: 4 stays fast
+poll(5); assert poll(5) == 1464000 and poll(6) == 1464000                        # hotter: limited after one more look
+poll(4); assert poll(4) == 1552000 and poll(3) == 1552000                        # and back
+assert write('heat 1') == 0 and r64(HEAT + 0x18) == CHECK and S['flush'] == 2
+assert [poll(x) for x in (4, 3)] == [1464000, 1552000]
+assert write('heat 0') == 0
 # holding one of Samsung's lower levels
 assert write('cap 1552000') == -22 and write('cap 100') == -22
 def QOS(v):
@@ -312,7 +303,7 @@ S['lockmax'] = 1700                                                   # a PLL th
 assert write('set 1712 875000') == -5, 'no-lock step must fail'
 assert S['now'] == (1552, 806250, [stock_row] * 4) and S['cl']; same()
 print('no lock at 1712:', [l for l in log if 'running' in l])
-S['lockmax'] = 1800
+S['lockmax'] = 1904
 
 assert write('set 1600 850000') == 0                                  # devfreq leaves by itself, returns, then stock
 run(sym['exynos7_devfreq_mif_set_freq'], DATA, 3, 0); assert S['now'][0] == 1026; w64(DATA + 0x120, 1026000)
@@ -320,7 +311,7 @@ assert 'running=0' in show() and write('set 1616 850000') == -11
 run(sym['exynos7_devfreq_mif_set_freq'], DATA, 0, 3); assert S['now'] == (1552, 806250, [stock_row] * 4), S['now']
 w64(DATA + 0x120, 1552000); assert write('stock') == 0
 assert write('set 1600 850000') == 0 and S['now'][0] == 1600          # unloading goes back to stock
-run(local['pm_event'], 0, 3, 0); assert S['now'][0] == 1552 and r32(PF + 0x1a0) == 1464000
+run(local['pm_event'], 0, 3, 0); assert S['now'][0] == 1552 and r32(PF + 0x1a0) == 1464000 and r64(HEAT + 0x18) == CHECK
 assert write('hold') == 0 and write('set 1600 850000') == 0
 run(local['inferno_mif_exit']); assert S['now'] == (1552, 806250, [stock_row] * 4) and not held; same()
 print('all emulator checks passed')
