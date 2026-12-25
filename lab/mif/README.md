@@ -3,6 +3,8 @@
 - `inferno_mif.c`, `mif_rows.h`: the module. It lends the kernel's own switch
   routine a different top row, then puts Samsung's rows back under the same
   lock, so anything that moves the memory later lands on stock.
+- `gpu.h`: the RAM load, bandwidth and error check as GLES 3.1 compute on the
+  Mali. The CPU stays slow and nearly idle. Without a GPU driver the CPU does it.
 - `miflab.c`: runs on the phone. Bandwidth, latency, wrong data, temperature,
   and the memory controller's own cycle count against the system timer.
 - `test_rows.c`: timing rows against the JEDEC minimums and Samsung's 1552 row.
@@ -15,6 +17,8 @@ WL 16 is not known, so all steps keep RL 32 / WL 14.
 ```sh
 make -C $OUT ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- M=$PWD modules
 python3 emu_test.py Image kallsyms.txt inferno_mif.ko
-python3 -m ziglang cc -target aarch64-linux-musl -mcpu=cortex_a57 -O3 -static -s -o miflab miflab.c
+$NDK/aarch64-linux-android24-clang -mcpu=cortex-a57 -O3 -s -o miflab miflab.c -lEGL -lGLESv3 -lm
+# host test on Mesa's software GPU, then: EGL_PLATFORM=surfaceless ./test_miflab climb 1600 1648 850
+gcc -O2 -o test_miflab test_miflab.c -lEGL -lGLESv2 -lpthread -lm
 ```
 Load errors 201 to 206 are the numbered checks in `check_kernel()`.

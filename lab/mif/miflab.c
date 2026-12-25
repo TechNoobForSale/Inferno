@@ -8,13 +8,17 @@
  *   miflab climb FROM TO [mV]   16 MHz at a time, stops at the first problem
  *   miflab stock                back to stock now
  *
+ * The GPU makes the RAM traffic and checks the data, because it moves far more
+ * per watt than the CPU. One slow CPU core checks along. Without a working GPU
+ * driver the big CPU cores do it all.
+ *
  * Every run ends at stock. Results are added to /data/local/tmp/miflab.txt and
  * reach the flash before each step starts, so a crash still leaves the log.
  */
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <glob.h>
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
@@ -28,13 +32,13 @@
 #include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
-#include <arm_neon.h>
 
 #define DIR_	"/data/local/tmp/"
 #define PROC	"/proc/inferno_mif"
 #define MB	(1024 * 1024)
 #define MAXT	8
 #define BW_MB	48
+#define LIVE	4096
 
 static int logfd = -1;
 
@@ -117,8 +121,110 @@ static long get_num(const char *path)
 	return v;
 }
 
+/*
+ * The RAM sits on top of the processor and reports its own temperature. From
+ * level 4 the kernel takes it off 1552 MHz, so the test must not cook it: the
+ * CPU runs at a low clock and the threads rest above HOT.
+ */
+#define HOT	65
+#define COOL	57
+#define CPU_CAP	1200000
+#define GPU_WARM	600	/* MHz, for the long error test */
+#define DEVFREQ	"/sys/class/devfreq/exynos7-devfreq-mif/"
+
+static struct { char path[80], old[24]; } cap[2];
+
+/* the GPU's own clock range, 0 = no limit */
+static char gpu_dir[64];
+static int gpu_top, gpu_mid, gpu_old[2];
+
+static void gpu_put(const char *name, int v)
+{
+	char p[96], n[16];
+	snprintf(p, sizeof p, "%s/%s", gpu_dir, name);
+	snprintf(n, sizeof n, "%d", v > 0 ? v : 0);
+	put(p, n);
+}
+
+static int gpu_get(const char *name)
+{
+	char p[96];
+	snprintf(p, sizeof p, "%s/%s", gpu_dir, name);
+	return get_num(p);
+}
+
+static void gpu_find(void)
+{
+	static const char *where[] = { "/sys/devices", "/sys/devices/platform" };
+	char p[96];
+	int v;
+	for (int i = 0; i < 2 && !gpu_dir[0]; i++) {
+		DIR *d = opendir(where[i]);
+		struct dirent *e;
+		while (d && (e = readdir(d))) {
+			size_t n = strlen(e->d_name);
+			if (n > 5 && n < 32 && !strcmp(e->d_name + n - 5, ".mali"))
+				snprintf(gpu_dir, sizeof gpu_dir, "%s/%.31s", where[i], e->d_name);
+		}
+		if (d)
+			closedir(d);
+	}
+	snprintf(p, sizeof p, "%s/dvfs_table", gpu_dir);
+	FILE *f = gpu_dir[0] ? fopen(p, "r") : NULL;
+	if (!f)
+		return;
+	while (fscanf(f, "%d", &v) == 1) {
+		if (v > gpu_top)
+			gpu_top = v;
+		if (v <= GPU_WARM && v > gpu_mid)
+			gpu_mid = v;
+	}
+	fclose(f);
+	gpu_old[0] = gpu_get("dvfs_min_lock");
+	gpu_old[1] = gpu_get("dvfs_max_lock");
+}
+
+/* one fixed clock, so two runs can be compared */
+static void gpu_fix(int mhz)
+{
+	if (!mhz)
+		return;
+	gpu_put("dvfs_min_lock", 0);
+	gpu_put("dvfs_max_lock", mhz);
+	gpu_put("dvfs_min_lock", mhz);
+}
+
+static void gpu_free(void)
+{
+	if (!gpu_top)
+		return;
+	gpu_put("dvfs_min_lock", 0);
+	gpu_put("dvfs_max_lock", gpu_old[1]);
+	gpu_put("dvfs_min_lock", gpu_old[0]);
+}
+
+static void cap_cpu(void)
+{
+	for (int i = 0; i < 2; i++) {
+		long v;
+		snprintf(cap[i].path, sizeof cap[i].path,
+			 "/sys/devices/system/cpu/cpu%d/cpufreq/scaling_max_freq", i * 4);
+		v = get_num(cap[i].path);
+		if (v <= CPU_CAP)
+			continue;	/* missing, or already low */
+		snprintf(cap[i].old, sizeof cap[i].old, "%ld", v);
+		char n[16];
+		snprintf(n, sizeof n, "%d", CPU_CAP);
+		put(cap[i].path, n);
+	}
+}
+
 static void leave(void)
 {
+	for (int i = 0; i < 2; i++)
+		if (cap[i].old[0])
+			put(cap[i].path, cap[i].old);
+	gpu_free();
 	proc_write("release");
 	put("/sys/power/wake_unlock", "miflab");
 }
@@ -133,7 +239,8 @@ static void on_signal(int s)
 static int cpu_order[MAXT], ncpu, nbig;
 static char *buf[MAXT];
 static size_t buf_size;
-static volatile int stop_all;
+static int gpu_ok;
+static volatile int stop_all, finish, rest;
 
 static void find_cpus(void)
 {
@@ -167,10 +274,50 @@ static void pin(int i)
 	sched_setaffinity(0, sizeof s, &s);	/* a parked core is not fatal */
 }
 
+static int hottest(void)
+{
+	long max = -1;
+	for (int i = 0; i < 32; i++) {
+		char p[64];
+		snprintf(p, sizeof p, "/sys/class/thermal/thermal_zone%d/temp", i);
+		long v = get_num(p);
+		if (v >= 1000)
+			v /= 1000;
+		if (v > max && v < 150)
+			max = v;
+	}
+	return max;
+}
+
+/* the RAM chips' own report: 3 is normal, 4 and up means hot */
+static int ram_level(void)
+{
+	static const char *n[] = { "0_0", "0_1", "1_0", "1_1", "2_0", "2_1", "3_0", "3_1" };
+	int max = -1;
+	for (int i = 0; i < 8; i++) {
+		char p[96];
+		snprintf(p, sizeof p, DEVFREQ "debug/mif_templvl_ch%s", n[i]);
+		int v = get_num(p);
+		if (v > max)
+			max = v;
+	}
+	return max;
+}
+
+static void cool_down(int target, int max_secs)
+{
+	for (double t = now() + max_secs; now() < t && hottest() > target;)
+		usleep(200000);
+}
+
+#include "gpu.h"
+#ifndef TEST_ROUND
+#define TEST_ROUND gpu_test_round
+#endif
+
 /* ---- error test ------------------------------------------------------- */
 struct errs {
-	int id;
-	double end;
+	int id, cpu;
 	uint64_t bytes, bad;
 	uint64_t off, want, got;
 };
@@ -182,37 +329,52 @@ static inline uint64_t mix(uint64_t x)
 	return x ^ x >> 32;
 }
 
+#define BLK 512		/* words, 4 KB */
+
 static void *err_thread(void *p)
 {
 	struct errs *e = p;
-	uint64_t *m = (uint64_t *)buf[e->id];
-	size_t n = buf_size / 8;
+	uint64_t *m = (uint64_t *)buf[e->id], pat[BLK];
+	size_t blocks = buf_size / 8 / BLK;
 	uint64_t seed = mix(0x9e3779b97f4a7c15ULL * (e->id + 1) + (uint64_t)(now() * 1e6));
 
-	pin(e->id);
-	for (int pass = 0; !stop_all && now() < e->end; pass++) {
-		/* pass kinds: noise, its inverse, all lines toggling, walking bit */
+	pin(e->cpu);
+	for (int pass = 0; !stop_all && !finish; pass++) {
+		/* noise, its inverse, all lines toggling, walking bit */
 		int kind = pass & 3;
-		if (kind == 0)
-			seed = mix(seed + 0x9e3779b97f4a7c15ULL);
-#define WANT(i) (kind == 0 ? (seed + (i)) * 0x9e3779b97f4a7c15ULL : \
-		 kind == 1 ? ~((seed + (i)) * 0x9e3779b97f4a7c15ULL) : \
-		 kind == 2 ? ((i) & 1 ? ~0ULL : 0) ^ ((i) >> 9 & 1 ? 0x5555555555555555ULL : 0) : \
-			     1ULL << (((i) + seed) & 63))
-		for (size_t i = 0; i < n; i++)
-			m[i] = WANT(i);
+		for (int i = 0; i < BLK; i++) {
+			if (kind == 0)
+				pat[i] = seed = mix(seed + 0x9e3779b97f4a7c15ULL);
+			else if (kind == 1)
+				pat[i] = ~pat[i];
+			else if (kind == 2)
+				pat[i] = i & 1 ? ~0ULL : 0;
+			else
+				pat[i] = 1ULL << (i & 63);
+		}
+		/* every block differs, so a wrong address shows up as well */
+#define KEY(b)	((kind < 2 ? 0x9e3779b97f4a7c15ULL : 0x0000000100000001ULL) * (b))
+		for (size_t b = 0; b < blocks && !stop_all; b++) {
+			uint64_t *q = m + b * BLK, k = KEY(b);
+			for (int i = 0; i < BLK; i++)
+				q[i] = pat[i] ^ k;
+			while (rest && !finish && !stop_all && !(b & 255))
+				usleep(20000);
+		}
 		__asm__ volatile("" : : "r"(m) : "memory");
-		for (size_t b = 0; b < n && !stop_all; b += 512) {
-			uint64_t d = 0;
-			for (size_t i = b; i < b + 512; i++)
-				d |= m[i] ^ WANT(i);
+		for (size_t b = 0; b < blocks && !stop_all; b++) {
+			uint64_t *q = m + b * BLK, k = KEY(b), d = 0;
+			for (int i = 0; i < BLK; i++)
+				d |= q[i] ^ pat[i] ^ k;
+			while (rest && !finish && !stop_all && !(b & 255))
+				usleep(20000);
 			if (!d)
 				continue;
-			for (size_t i = b; i < b + 512; i++) {
-				uint64_t g = m[i];
-				if (g != WANT(i) && !e->bad++) {
-					e->off = i * 8;
-					e->want = WANT(i);
+			for (int i = 0; i < BLK; i++) {
+				uint64_t g = *(volatile uint64_t *)(q + i);
+				if (g != (pat[i] ^ k) && !e->bad++) {
+					e->off = (b * BLK + i) * 8;
+					e->want = pat[i] ^ k;
 					e->got = g;
 				}
 			}
@@ -226,6 +388,8 @@ static void *err_thread(void *p)
 }
 
 /* ---- bandwidth and latency -------------------------------------------- */
+typedef uint64_t vec __attribute__((vector_size(16)));
+
 struct bw {
 	int id, kind;
 	pthread_barrier_t *bar;
@@ -238,7 +402,7 @@ static void *bw_thread(void *p)
 	struct bw *w = p;
 	size_t size = (size_t)BW_MB * MB;
 	char *b = buf[w->id];
-	uint64x2_t s = vdupq_n_u64(0), v = vdupq_n_u64(w->id);
+	vec s = { 0 }, v = { w->id, w->id };
 	uint64_t done = 0;
 
 	pin(w->id);
@@ -247,16 +411,14 @@ static void *bw_thread(void *p)
 	do {
 		if (w->kind == 0) {
 			for (size_t i = 0; i < size; i += 64) {
-				const uint64_t *q = (void *)(b + i);
-				s = veorq_u64(s, vorrq_u64(vorrq_u64(vld1q_u64(q), vld1q_u64(q + 2)),
-							   vorrq_u64(vld1q_u64(q + 4), vld1q_u64(q + 6))));
+				const vec *q = (void *)(b + i);
+				s ^= q[0] | q[1] | q[2] | q[3];
 			}
 			done += size;
 		} else if (w->kind == 1) {
 			for (size_t i = 0; i < size; i += 64) {
-				uint64_t *q = (void *)(b + i);
-				vst1q_u64(q, v); vst1q_u64(q + 2, v);
-				vst1q_u64(q + 4, v); vst1q_u64(q + 6, v);
+				vec *q = (void *)(b + i);
+				q[0] = q[1] = q[2] = q[3] = v;
 			}
 			done += size;
 		} else {
@@ -267,11 +429,11 @@ static void *bw_thread(void *p)
 		t = now();
 	} while (t - t0 < w->secs);
 	w->rate = done / (t - t0);
-	w->sink = vgetq_lane_u64(s, 0);
+	w->sink = s[0];
 	return NULL;
 }
 
-static double bandwidth(int kind, char *live, int live_size)
+static double cpu_bandwidth(int kind, char *live, int live_size)
 {
 	double best = 0;
 	for (int r = 0; r < 3; r++) {
@@ -279,6 +441,7 @@ static double bandwidth(int kind, char *live, int live_size)
 		struct bw w[4];
 		pthread_barrier_t bar;
 		double sum = 0;
+		cool_down(COOL, 30);
 		pthread_barrier_init(&bar, NULL, nbig);
 		for (int i = 0; i < nbig; i++) {
 			w[i] = (struct bw){ .id = i, .kind = kind, .bar = &bar, .secs = 0.7 };
@@ -297,6 +460,35 @@ static double bandwidth(int kind, char *live, int live_size)
 			best = sum;
 	}
 	return best / 1e9;
+}
+
+static void *live_thread(void *p)
+{
+	usleep(150000);
+	proc_read(p, LIVE);
+	return NULL;
+}
+
+/* -1 on a GPU fault. live = module readout taken in the middle of the load */
+static double bandwidth(int kind, char *live)
+{
+	double best = 0;
+	if (!gpu_ok)
+		return cpu_bandwidth(kind, live, LIVE);
+	for (int r = 0; r < 3; r++) {
+		pthread_t th;
+		cool_down(COOL, 30);
+		if (live && r == 1)
+			pthread_create(&th, NULL, live_thread, live);
+		double v = gpu_bandwidth(kind, 0.4);
+		if (live && r == 1)
+			pthread_join(th, NULL);
+		if (v < 0)
+			return -1;
+		if (v > best)
+			best = v;
+	}
+	return best;
 }
 
 static void *lat_thread(void *p)
@@ -332,24 +524,8 @@ static void *lat_thread(void *p)
 struct result {
 	double pll, counted, mv, rd, wr, cp, ns, gb;
 	uint64_t bad;
-	int hot, batt, left;
+	int hot, batt, left, level, left_at, gpu_mhz, fault;
 };
-
-static int hottest(void)
-{
-	glob_t g;
-	long max = -1;
-	if (!glob("/sys/class/thermal/thermal_zone*/temp", 0, NULL, &g))
-		for (size_t i = 0; i < g.gl_pathc; i++) {
-			long v = get_num(g.gl_pathv[i]);
-			if (v >= 1000)
-				v /= 1000;
-			if (v > max && v < 150)
-				max = v;
-		}
-	globfree(&g);
-	return max;
-}
 
 static void parse(const char *t, struct result *r)
 {
@@ -374,47 +550,92 @@ static void parse(const char *t, struct result *r)
 
 static int measure(struct result *r, int secs, int step)
 {
-	char live[4096] = "", end[4096] = "";
+	char live[LIVE] = "", end[LIVE] = "";
 	pthread_t th[MAXT];
 	struct errs e[MAXT];
-	int hot;
+	int hot, n = gpu_ok ? 1 : nbig;
+	uint64_t gbytes = 0;
 
 	memset(r, 0, sizeof *r);
-	r->rd = bandwidth(0, live, sizeof live);
-	r->wr = bandwidth(1, NULL, 0);
-	r->cp = bandwidth(2, NULL, 0);
+	if (gpu_ok)
+		gpu_fix(gpu_top);
+	r->rd = bandwidth(0, live);
+	r->gpu_mhz = gpu_ok ? gpu_get("clock") : 0;
+	r->wr = bandwidth(1, NULL);
+	r->cp = bandwidth(2, NULL);
+	if (gpu_ok)
+		gpu_free();
 	pthread_create(&th[0], NULL, lat_thread, &r->ns);
 	pthread_join(th[0], NULL);
 	parse(live, r);
 	r->hot = hottest();
 
-	stop_all = 0;
-	for (int i = 0; i < ncpu; i++) {
-		e[i] = (struct errs){ .id = i, .end = now() + secs };
+	cool_down(COOL, 60);
+	stop_all = finish = rest = 0;
+	if (gpu_ok)
+		gpu_fix(gpu_mid);
+	r->fault = r->rd < 0 || r->wr < 0 || r->cp < 0;
+	for (int i = 0; i < n; i++) {
+		/* with the GPU working, one little core checks along */
+		e[i] = (struct errs){ .id = i, .cpu = gpu_ok ? ncpu - 1 : i };
 		pthread_create(&th[i], NULL, err_thread, &e[i]);
 	}
-	for (double t = now() + secs; now() < t && !stop_all; usleep(200000))
-		if ((hot = hottest()) > r->hot)
+	/* secs of real work; resting does not count, but three times is enough */
+	double worked = 0, t0 = now(), last = t0, t;
+	unsigned round = 0;
+	while (!r->fault && worked < secs && (t = now()) - t0 < 3 * secs && !stop_all) {
+		if (!rest)
+			worked += t - last;
+		last = t;
+		hot = hottest();
+		if (hot > r->hot)
 			r->hot = hot;
+		rest = rest ? hot > COOL : hot >= HOT;
+		int l = ram_level();
+		if (l > r->level)
+			r->level = l;
+		long f = get_num(DEVFREQ "cur_freq");
+		if (f > 0 && f != 1552000) {
+			r->left_at = f / 1000;
+			break;
+		}
+		if (!gpu_ok || rest) {
+			usleep(100000);
+			continue;
+		}
+		for (t = now(); now() - t < 0.1 && !stop_all && !r->fault;) {
+			int64_t bad = TEST_ROUND(round++, &gbytes);
+			if (bad < 0)
+				r->fault = 1;
+			else if (bad)
+				stop_all = 1;
+			if (bad > 0)
+				r->bad += bad;
+		}
+	}
 	if (stop_all)
 		proc_write("stock");	/* first thing after a wrong bit */
-	for (int i = 0; i < ncpu; i++) {
+	finish = 1;
+	if (gpu_ok)
+		gpu_free();
+	r->gb = gbytes / 1e9;
+	for (int i = 0; i < n; i++) {
 		pthread_join(th[i], NULL);
 		r->gb += e[i].bytes / 1e9;
 		r->bad += e[i].bad;
 		if (e[i].bad)
 			say("  WRONG DATA core %d offset %llx wanted %016llx got %016llx (%llu words)\n",
-			    cpu_order[i], (unsigned long long)e[i].off, (unsigned long long)e[i].want,
+			    cpu_order[e[i].cpu], (unsigned long long)e[i].off, (unsigned long long)e[i].want,
 			    (unsigned long long)e[i].got, (unsigned long long)e[i].bad);
 	}
 	proc_read(end, sizeof end);
-	r->left = step ? !strstr(end, "running=1") && !r->bad : !strstr(end, "devfreq_khz=1552000");
+	r->left = r->left_at || (step ? !strstr(end, "running=1") && !r->bad : !strstr(end, "devfreq_khz=1552000"));
 	r->batt = get_num("/sys/class/power_supply/battery/temp");
 	if (logfd >= 0) {
 		(void)!write(logfd, live, strlen(live));
 		(void)!write(logfd, end, strlen(end));
 	}
-	return r->bad ? 1 : r->left ? 2 : 0;
+	return r->bad ? 1 : r->fault ? 3 : r->left ? 2 : 0;
 }
 
 static void show(const struct result *r, const struct result *s)
@@ -427,8 +648,12 @@ static void show(const struct result *r, const struct result *s)
 		    r->cp, (r->cp / s->cp - 1) * 100, r->ns, (r->ns / s->ns - 1) * 100);
 	else
 		say("  read %.2f  write %.2f  copy %.2f GB/s  latency %.1f ns\n", r->rd, r->wr, r->cp, r->ns);
-	say("  %llu wrong in %.0f GB, hottest sensor %d C, battery %.1f C\n",
-	    (unsigned long long)r->bad, r->gb, r->hot, r->batt / 10.0);
+	if (r->gpu_mhz > 0)
+		say("  (GPU traffic, GPU at %d MHz)\n", r->gpu_mhz);
+	say("  %llu wrong in %.0f GB, hottest sensor %d C, battery %.1f C, RAM heat level %d (4 is hot)\n",
+	    (unsigned long long)r->bad, r->gb, r->hot, r->batt / 10.0, r->level);
+	if (r->left_at)
+		say("  the kernel lowered the RAM to %d MHz\n", r->left_at);
 }
 
 /* ---- commands --------------------------------------------------------- */
@@ -455,12 +680,18 @@ static int prepare(void)
 					break;
 		fclose(f);
 	}
-	buf_size = (size_t)avail / 2 / 1024 / ncpu * MB;
+	const char *no = gpu_open(avail / 1024 / 2 / 64 < 2 ? 2 : avail / 1024 / 2 / 64);
+	gpu_ok = !no;
+	if (no)
+		say("No GPU test (%s, %x), the CPU does it.\n", no, eglGetError());
+	else
+		say("Load: %s, %d MB\n", g_name, g_n * 64);
+	buf_size = (size_t)avail / 4 / 1024 / nbig * MB;
 	if (buf_size > (size_t)64 * MB)
 		buf_size = (size_t)64 * MB;
 	if (buf_size < (size_t)BW_MB * MB)
 		buf_size = (size_t)BW_MB * MB;
-	for (int i = 0; i < ncpu; i++) {
+	for (int i = 0; i < nbig; i++) {
 		buf[i] = mmap(NULL, buf_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
 		if (buf[i] == MAP_FAILED) {
 			say("Not enough free memory, close some apps.\n");
@@ -476,6 +707,7 @@ static int step(unsigned mhz, unsigned uv, int secs, const struct result *stock)
 	char cmd[48];
 	struct result r;
 
+	cool_down(50, 60);
 	say("%u MHz at %.2f mV\n", mhz, uv / 1000.0);
 	sync();
 	snprintf(cmd, sizeof cmd, "set %u %u", mhz, uv);
@@ -493,6 +725,8 @@ static int step(unsigned mhz, unsigned uv, int secs, const struct result *stock)
 	show(&r, stock);
 	if (e == 1)
 		say("  FAILED: the memory returned wrong data. Restart the phone before using it.\n");
+	else if (e == 3)
+		say("  FAILED: the GPU did not finish its work.\n");
 	else if (e == 2)
 		say("  The kernel left this step by itself (heat or a limit), so it doesn't count.\n");
 	else
@@ -537,6 +771,8 @@ int main(int argc, char **argv)
 	signal(SIGABRT, on_signal);
 	put("/sys/power/wake_lock", "miflab");
 	find_cpus();
+	cap_cpu();
+	gpu_find();
 	r = prepare();
 	if (!r) {
 		say("Stock 1552 MHz\n");
@@ -544,6 +780,8 @@ int main(int argc, char **argv)
 		show(&stock, NULL);
 		if (r == 2)
 			say("  The phone did not stay at 1552 MHz, so this doesn't count.\n");
+		if (r == 3)
+			say("  The GPU did not finish its work.\n");
 	}
 	if (!r && is_try)
 		r = step(atoi(argv[2]), argc > 3 ? mv_arg(argv[3]) : 837500, 60, &stock);
