@@ -15,6 +15,7 @@
  *   miflab quiet [SECONDS]     who else uses the RAM while the CPUs stand still, stock speed
  *   miflab lines [MHZ]          room of each data line around the tuned delays, screen off
  *   miflab latency [MHZ ...]    read latency 32, 36 and 40 above 1600 MHz, screen off
+ *   miflab nudge w2b+1 ...     move saved delays: write or read, channel, lane, steps; unnudge
  *   miflab hop MHZ [mV] [MIN]   speed switching: from the step to Samsung's lower speeds
  *                               and back all the time, with the error test running
  *   miflab rltest [N]           why read latency 36 fails at 1552 MHz, from variant N on
@@ -793,6 +794,53 @@ static int tune_at(int mhz, struct tune *t)
 	return 1;
 }
 
+/* "w2b+1": moves one lane's saved delay at all speeds, w or r, channel, lane, steps */
+static int nudge(int n, char **arg)
+{
+	int by[16] = { 0 };
+
+	load_tune();
+	if (!ntuned || !n) {
+		say(n ? "There are no tuned delays yet.\n" : "For example: nudge w2b+1 w0a-2\n");
+		return -EINVAL;
+	}
+	for (int i = 0; i < n; i++) {
+		char dir, lane, end;
+		int ch, v;
+		if (sscanf(arg[i], "%c%1d%c%d%c", &dir, &ch, &lane, &v, &end) != 4 || !strchr("wr", dir) ||
+		    ch > 3 || !strchr("ab", lane) || abs(v) > 3) {
+			say("Not understood: %s\n", arg[i]);
+			return -EINVAL;
+		}
+		by[(dir == 'r') * 8 + ch * 2 + (lane == 'b')] += v;
+	}
+	FILE *f = fopen(TUNE_FILE ".new", "w");
+	if (!f)
+		return -errno;
+	for (int i = 0; i < ntuned; i++) {
+		fprintf(f, "%d", tuned[i].mhz);
+		for (int k = 0; k < 16; k++) {
+			int *o = &tuned[i].off[k / 8][k / 2 % 4][k % 2];
+			*o += by[k];
+			fprintf(f, " %d", *o);
+		}
+		fprintf(f, "\n");
+	}
+	fflush(f);
+	fsync(fileno(f));
+	fclose(f);
+	if (access(TUNE_FILE ".old", F_OK))		/* the first original stays */
+		(void)!link(TUNE_FILE, TUNE_FILE ".old");
+	if (rename(TUNE_FILE ".new", TUNE_FILE))
+		return -errno;
+	const struct tune *t = &tuned[ntuned - 1];
+	say("Saved. Write delays at %d MHz now:", t->mhz);
+	for (int c = 0; c < 8; c++)
+		say(" %d%c %+d", c / 2, 'a' + c % 2, t->off[0][c / 2][c % 2]);
+	say("\n");
+	return 0;
+}
+
 static int use_tune(int mhz)
 {
 	struct tune t;
@@ -1538,7 +1586,7 @@ static int latency_try(const struct tune *t, int rl, int fetch, int train)
 	    train == 1 ? ", training +1" : train == -1 ? ", training -1" : "");
 	sync();
 	usleep(20000);
-	for (n = 0; n < TESTS && wrong < 6; n++) {
+	for (n = 0; n < TESTS && !wrong; n++) {
 		int r = tune_shot(t, 0, 0, 0, 0, words, &s);
 		if (r)
 			return r;
@@ -1562,8 +1610,7 @@ static int latency_try(const struct tune *t, int rl, int fetch, int train)
 static int latency(int n, char **arg)
 {
 	static char *const usual[] = { "1648", "1744", "1872", "1904", "1920", "1936" };
-	static const int more[][2] = { { 1, 0 }, { 2, 0 }, { 0, 1 }, { 0, -1 } };
-	int r, searched = 0;
+	int r, failed = 0;
 
 	load_tune();
 	if (!ntuned) {
@@ -1589,15 +1636,11 @@ static int latency(int n, char **arg)
 		r = latency_try(&t, 36, 0, 0);
 		if (r < 0)
 			return r;
-		if (r && !searched) {
-			searched = 1;	/* what else has to move along? */
-			for (unsigned j = 0; j < sizeof more / sizeof *more && r; j++) {
-				r = latency_try(&t, 36, more[j][0], more[j][1]);
-				if (r < 0)
-					return r;
-			}
+		if (r && ++failed == 2) {	/* each wrong test is a risk */
+			say("36 is wrong at two speeds, that is enough.\n");
+			return 0;
 		}
-		if (f > 1866) {
+		if (!failed && f > 1866) {
 			r = latency_try(&t, 40, 0, 0);
 			if (r < 0)
 				return r;
@@ -1958,7 +2001,7 @@ int main(int argc, char **argv)
 	int is_tune = !strcmp(cmd, "tune") && argc >= 4, is_table = !strcmp(cmd, "table");
 	int is_hop = !strcmp(cmd, "hop") && argc >= 3;
 	int is_rl = !strcmp(cmd, "rltest"), is_quiet = !strcmp(cmd, "quiet"), is_lines = !strcmp(cmd, "lines");
-	int is_latency = !strcmp(cmd, "latency");
+	int is_latency = !strcmp(cmd, "latency"), is_nudge = !strcmp(cmd, "nudge");
 	int is_levers = !strcmp(cmd, "levers") && argc >= 4;
 	struct result stock;
 	int r;
@@ -1972,9 +2015,13 @@ int main(int argc, char **argv)
 		say(unlink(TUNE_FILE) ? "Nothing to forget.\n" : "Back to the delays from start-up.\n");
 		return 0;
 	}
-	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | untune | stock\n   options: rl36 ram=mV mv=mV\n");
+	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && strcmp(cmd, "unnudge")) {
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | stock\n   options: rl36 ram=mV mv=mV\n");
 		return 2;
+	}
+	if (!strcmp(cmd, "unnudge")) {
+		say(rename(TUNE_FILE ".old", TUNE_FILE) ? "Nothing to undo.\n" : "Back to the delays from before.\n");
+		return 0;
 	}
 	logfd = open(DIR_ "miflab.txt", O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 0644);
 	time_t t = time(NULL);
@@ -1993,8 +2040,10 @@ int main(int argc, char **argv)
 	signal(SIGABRT, on_signal);
 	put("/sys/power/wake_lock", "miflab");
 	find_cpus();
-	if ((is_sweep || is_tune || is_table || is_levers || is_rl) && !getenv("MIFLAB_STOP_TESTS")) {
-		say("Blocked: sound, modem and Wi-Fi still use the RAM during these tests, and one crashed the phone.\n");
+	if (is_nudge)
+		return nudge(argc - 2, argv + 2) ? 1 : 0;
+	if ((is_lines || is_sweep || is_tune || is_table || is_levers || is_rl) && !getenv("MIFLAB_STOP_TESTS")) {
+		say("Blocked: this test goes past the point where data turns wrong, and that froze the phone.\n");
 		return 2;
 	}
 	if (is_quiet) {

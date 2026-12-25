@@ -41,15 +41,12 @@ power-off. Every test now needs 2 ms without a transfer by anybody else before i
 the speed, counts on during the test, and gives up at once if somebody turns up. sweep,
 tune, table, levers and rltest stay blocked until this has proven itself with lines.
 
-`miflab lines [MHZ]`: the room of each of the 16 data lines of every channel around the
-tuned delays, to find a line that sits off the middle of its lane.
+`miflab lines [MHZ]` (blocked): the room of each of the 16 data lines of every channel around
+the tuned delays. Went 6 steps past the first wrong line and froze the phone at channel 3.
+Result at 1920 MHz, writing, steps down/up: channel 2 lines 8 to 15 have 5 to 7 / 7 to 8, all
+others 9 to 13 / 7 to 13. The wrong bits above 1900 MHz were on lines 10, 13 and 15.
 
-`miflab quiet [SECONDS]`: stock speed, changes nothing. Stops all CPUs for 20 ms at a time
-and counts what the memory controller still transfers, with the state of the audio,
-camera, display, video and GPU blocks and of the Wi-Fi and modem links.
-
-miflab keeps /proc/inferno_mif open ("keep"). However it ends, the module then goes back
-to stock.
+`miflab nudge w2b+1 ...`: moves the saved delays of a lane; `unnudge` undoes it.
 
 `miflab latency [MHZ ...]`: read latency 32, 36 and 40 at the speeds they are made for. The
 chips allow each one only between two clocks (with DBI: 32 up to 1600 MHz, 36 up to 1866, 40
