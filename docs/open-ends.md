@@ -20,12 +20,18 @@ This is the most promising lead above 1920 MHz.
 ## Read latency 36
 
 - **Known:** the RAM specification wants 36 clocks between 1600 and 1866 MHz (with DBI). Inferno stays at Samsung's 32 up
-  to 1872 MHz, which is outside the specification and works. 36 failed at 1552 MHz, but the specification doesn't allow
+  to 1856 MHz, which is outside the specification and works. 36 failed at 1552 MHz, but the specification doesn't allow
   36 there, so that result means nothing.
 - **Never tried:** 36 at the speeds it is made for. `miflab latency 1648 1744 1872` is written for that and has not run on
   the phone.
 - **Might bring:** more room at 1936 MHz, at the cost of about 2 ns latency.
 - The register fields are in `lab/mif/mif_rows.h`. Write latency also stays at 14, where the specification wants 16.
+
+## 1872 MHz at 900 mV under a full GPU load
+
+1872 MHz was always clean in memory tests, but restarted the phone twice in 3DMark. Both times it ran at 1000 mV by mistake,
+see [findings](findings.md), section 9. Nobody has run 3DMark at 1872 MHz and 900 mV, so either the voltage or the speed
+itself may be to blame. `FAST` in `kernel/mif/bake.py` sets the speed.
 
 ## 950 mV above 1920 MHz
 
@@ -40,13 +46,13 @@ that nobody else, such as sound, modem or Wi-Fi, reads the RAM at that moment. `
 
 ## Tighter timings
 
-The 1872 MHz row keeps the JEDEC minimums in nanoseconds. Nobody has tried less. Reading gained only 5 % and latency 4 %,
+The 1856 MHz row keeps the JEDEC minimums in nanoseconds. Nobody has tried less. Reading gained only 5 % and latency 4 %,
 so this could bring more than another 16 MHz. The formula for each field is in `lab/mif/mif_rows.h`. Refresh times
 (`tRFC`) are the risky ones, because errors there depend on heat and appear late.
 
 ## Sleep, battery, heat
 
-- `miflab sleep 15` with the cable out: does all data survive sleep at 1872 MHz? Repeat it with music and the screen off.
+- `miflab sleep 15` with the cable out: does all data survive sleep at 1856 MHz? Repeat it with music and the screen off.
   That deep idle state switches the memory controller off and keeps its registers, so the delays should survive.
 - Battery drain and temperature against stock, at the same load.
 - A cold phone. Every test so far ran with the hottest sensor between about 50 and 66 °C.

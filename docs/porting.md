@@ -15,15 +15,15 @@ old level 0 to level 1, in every table that is indexed by level.
 
 | Table | New level 0 |
 |---|---|
-| `devfreq_mif_opp_list` (`exynos7420_bus.c:3313`) | `3744000/2`, 900000 µV |
-| `table_mif` (`clk-exynos7420.c:712`) | `{3744000000U, 3, 468, 0, 0}` |
-| `dfs_drex_mif_table` (`exynos7420_bus.c:3724`) | first five values `0x2B2B, 0x555A9795, 0x5942BBE0, 0x4C590447, 0x5E03`, the rest as at 1552 |
-| `dfs_phy_mif_table` (`exynos7420_bus.c:3822`) | `PHY_DVFS_CON3` = `0x08750000, 0x04000750`, the rest as at 1552 |
+| `devfreq_mif_opp_list` (`exynos7420_bus.c:3313`) | `3712000/2`, 900000 µV |
+| `table_mif` (`clk-exynos7420.c:712`) | `{3712000000U, 3, 464, 0, 0}` |
+| `dfs_drex_mif_table` (`exynos7420_bus.c:3724`) | first five values `0x2A2A, 0x545A9795, 0x5942BBE0, 0x4C580447, 0x5D03`, the rest as at 1552 |
+| `dfs_phy_mif_table` (`exynos7420_bus.c:3822`) | `PHY_DVFS_CON3` = `0x08740000, 0x04000740`, the rest as at 1552 |
 
 **Samsung's voltage table beats the 900000 µV above.** `get_match_volt()` doesn't return 0 for a speed it doesn't know, it
 returns the highest voltage of the whole domain, 1000 mV. Inferno's first kernel ran 1872 MHz at 1000 mV because of this. In
 `exynos7_init_mif_table()` (`exynos7_bus_mif.c:238`) skip that call for level 0, and check on the phone: `microvolts` of the
-regulator `vdd_mif` must read 900000 at 1872 MHz.
+regulator `vdd_mif` must read 900000 at 1856 MHz.
 
 The first five DREX values are the timings in units of 4 clocks, for **Samsung 6 and 8 Gb dies**. `lab/mif/mif_rows.h`
 computes them for any speed. RAM of other makers or with 12 Gb dies has its own tables and was never tested: disable
@@ -58,14 +58,14 @@ level 1 (`SUSPEND_LV`), and `DEVFREQ_INITIAL_FREQ` stays at 1552000.
 
 - **Fused chips** (`exynos7_init_mif_table()`): where Samsung disables level 0, levels 0 and 1 have to go now. Those chips
   were never meant for 1552 MHz.
-- **GPU** (`gpu_exynos7420.c`): `GPU_PMQOS_MIF_MAX_CLOCK` from 1464000 to 0. Change 1552000 to 1872000 in the GPU table and in
+- **GPU** (`gpu_exynos7420.c`): `GPU_PMQOS_MIF_MAX_CLOCK` from 1464000 to 0. Change 1552000 to 1856000 in the GPU table and in
   the RAM list of `exynos7420-atlas-cpufreq.c`, or nobody asks for the new speed.
 - **Heat** (`exynos7_devfreq_thermal_monitor()`): start `throttling` at level 5 instead of 4. Leave the refresh rates alone.
 
 ## 6. Start at 1552 MHz
 
 Set `max_freq` of the devfreq device to 1552000 at probe, and raise it when Android is up. `kernel/mif/init.inferno.rc`
-does that 30 seconds after the boot. A phone that can't take 1872 MHz then still boots, and can be repaired from Android
+does that 30 seconds after the boot. A phone that can't take 1856 MHz then still boots, and can be repaired from Android
 or TWRP.
 
 ## Galaxy S6 and S6 edge

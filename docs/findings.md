@@ -56,23 +56,24 @@ back to stock just before the switch down, so the RAM ran at full speed with sto
 RAM runs from the second PLL, 83,750 round trips were clean. In the kernel this is the second call of
 `exynos7_devfreq_mif_preset()`, after `clk_set_rate(mif_pll)` and before `clk_set_parent()`.
 
-## 5. Why 1872 MHz
+## 5. Why 1856 MHz
 
 | Speed | Results with centred lanes, 900 mV unless noted |
 |---:|---|
-| 1872 | Always clean: 340, 496 and 503 GB with the module, 990 GB with the first finished kernel, which gave it 1000 mV by mistake (section 9) |
+| 1856 | 503 GB clean. The finished kernel has run 3DMark once so far, without a crash |
+| 1872 | Always clean in memory tests: 340, 496 and 503 GB with the module, 990 GB with the first finished kernel, which gave it 1000 mV by mistake. **Crashed twice in 3DMark** (section 9) |
 | 1888 | 340 GB clean |
 | 1904 | 330, 340 and 335 GB clean, failed once after 67 GB with the RAM supply raised to 1150 mV |
 | 1920 | 330, 335 and 340 GB (950 mV) clean, failed once after 9 GB |
 | 1936 | Always failed: after 23 and 196 GB at 900 mV, after 300 GB at 950 mV |
 
-The limit moves a little from start to start, probably because the bootloader trains slightly differently each time. 1872
-MHz is four 16 MHz steps below the first speed that always fails.
+The limit moves a little from start to start, probably because the bootloader trains slightly differently each time.
+1856 MHz is five 16 MHz steps below the first speed that always fails.
 
-Switching at 1872 MHz: 83,600 round trips to lower speeds with each lane's own delays, 55,900 with the shared delays, and
+Switching at 1856 MHz: 83,750 round trips to lower speeds without wrong data. At 1872 MHz: 83,600 round trips to lower speeds with each lane's own delays, 55,900 with the shared delays, and
 58,009 with the finished kernel's own code. No wrong data in any of them.
 
-The first 1600 MHz are inside the LPDDR4 specification for this read latency. 1872 MHz is an overclock of the RAM chips.
+The first 1600 MHz are inside the LPDDR4 specification for this read latency. 1856 MHz is an overclock of the RAM chips.
 
 ## 6. What didn't help above 1920 MHz
 
@@ -119,7 +120,16 @@ pointer with one byte lost. At 1552 MHz the same benchmark ran through.
 - **The voltage was wrong.** Reading the regulator back showed 1000 mV at 1872 MHz instead of 900. The kernel's voltage table
   gives an unknown speed the highest voltage of the domain. All tuning had been done at 900 mV.
 
-Whether 900 mV cures the crashes is being tested.
+The answer was both at once: 900 mV as tuned, and one step back to 1856 MHz. Which of the two would have been enough is
+unknown. With them, Slingshot ran through, and the kernel's own count (`time_in_state_raw`) shows that the RAM was at 1856 MHz.
+
+## 10. Voltage apps show wrong RAM voltages after the update
+
+hKtweaks keeps a copy of the stock voltages, line by line, and only renews it when the kernel's version text changes. With the
+old copy it showed 737.5 mV for 1856 MHz and 700 mV for 1552, while the kernel really used 900 and 837.5. These numbers
+are the lowest positions of its sliders. The kernel therefore calls itself `3.10.61-Insomniac Inferno` now, so the copy
+is renewed. The true values are in `/sys/class/devfreq/exynos7-devfreq-mif/volt_table`. **Don't restore a RAM voltage
+profile that was saved with another kernel.**
 
 ## 9. The bad RAM cell of the test phone
 

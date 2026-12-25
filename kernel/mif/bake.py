@@ -137,6 +137,15 @@ for va, old, new in ((0xffffffc000843394, 'exynos7_devfreq_mif_preset', 'new_pre
                      (0xffffffc000844ce8, 'opp_disable', 'new_opp_disable')):
     u32(va, bl(va, sym[old]), bl(va, at[new]), new)
 
+# ---- the name: voltage apps renew their saved list of stock voltages when it changes --------
+ZERO, NAME = b'3.10.61-Insomniac Kernel Zero', b'3.10.61-Insomniac Inferno'
+def rename(va, size):
+    old = get(va, size); assert old.count(ZERO) == 1
+    put(va, old, old.replace(ZERO, NAME).ljust(size, bytes(1)), 'name')
+rename(0xffffffc0012c06fe, 65)                                   # init_uts_ns: uname, /proc/version
+banner = 0xffffffc000a88078
+rename(banner, I.index(0, banner - BASE) - (banner - BASE))      # the first line of the kernel log
+
 open(out, 'wb').write(I)
 diff = [i for i in range(len(I)) if I[i] != orig[i]]
 print('%d bytes changed, %d of new code, lanes %s%s' % (len(diff), len(code), ' '.join('%04x' % x for x in lanes), ', capped' if capped else ''))
