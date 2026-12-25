@@ -847,14 +847,20 @@ static int nudge(int n, char **arg)
 	return 0;
 }
 
+static int opt_shift, opt_rshift = 3;	/* the same for all lanes, 0 = the tuned delays */
+
 static int use_tune(int mhz)
 {
 	struct tune t;
 	char c[96];
 	int n = snprintf(c, sizeof c, "lanes");
-	if (!ntuned)
+	if (!ntuned && !opt_shift)
 		return 0;
-	tune_at(mhz, &t);
+	if (opt_shift)
+		for (int i = 0; i < 16; i++)
+			t.off[i / 8][i / 2 % 4][i % 2] = i < 8 ? opt_shift : opt_rshift;
+	else
+		tune_at(mhz, &t);
 	for (int k = 0; k < 2; k++)
 		for (int ch = 0; ch < 4; ch++)
 			n += snprintf(c + n, sizeof c - n, " %x", lane_code(t.off[k][ch][0]) | lane_code(t.off[k][ch][1]) << 8);
@@ -877,7 +883,6 @@ static int set_levers(int rl, unsigned ram)
 }
 
 static int opt_vref[4];
-static int opt_shift;	/* 0 = the tuned delays */
 
 /* the RAM chips' write reference, "mr14=CS0/CS1 ..." per channel */
 static int read_vref(unsigned v[8])
@@ -973,17 +978,8 @@ static int take_over(void)
 	r = set_vref();
 	if (r)
 		return r;
-	if (opt_shift) {
-		char c[32];
-		snprintf(c, sizeof c, "shift %u", opt_shift);
-		r = proc_write(c);
-		if (r) {
-			say("The shared write delay %d was refused (%s).\n", opt_shift, strerror(-r));
-			return r;
-		}
-		ntuned = 0;
-		say("Write delay %+d for all lanes, tuned delays not used.\n", opt_shift);
-	}
+	if (opt_shift)
+		say("Write delay %+d and read delay %+d for all lanes, tuned delays not used.\n", opt_shift, opt_rshift);
 	if (opt_rl != 32 || opt_ram) {
 		r = set_levers(opt_rl, opt_ram);
 		if (r) {
@@ -1482,7 +1478,7 @@ static int step(unsigned mhz, unsigned uv, int secs, const struct result *stock)
 	int moved = opt_vref[0] || opt_vref[1] || opt_vref[2] || opt_vref[3];
 
 	cool_down(50, 60);
-	say("%u MHz at %.2f mV%s\n", mhz, uv / 1000.0, ntuned ? ", tuned delays" : "");
+	say("%u MHz at %.2f mV%s\n", mhz, uv / 1000.0, opt_shift ? ", shared delays" : ntuned ? ", tuned delays" : "");
 	sync();
 	snprintf(cmd, sizeof cmd, "set %u %u", mhz, uv);
 	int e = use_tune(mhz);
@@ -2585,6 +2581,8 @@ int main(int argc, char **argv)
 			opt_vref[argv[i][4] - '0'] = atoi(eq + 1);
 		else if (!strncmp(argv[i], "shift=", 6))
 			opt_shift = atoi(eq + 1);
+		else if (!strncmp(argv[i], "rshift=", 7))
+			opt_rshift = atoi(eq + 1);
 		else if (!strncmp(argv[i], "ram=", 4))
 			opt_ram = uv;
 		else if (!strncmp(argv[i], "mv=", 3))
@@ -2621,7 +2619,7 @@ int main(int argc, char **argv)
 		return 0;
 	}
 	if (strcmp(cmd, "base") && !is_try && !is_climb && !is_proof && !is_sweep && !is_tune && !is_table && !is_levers && !is_rl && !is_hop && !is_quiet && !is_lines && !is_latency && !is_nudge && !is_vref && !is_cells && !is_hunt && !is_shared && strcmp(cmd, "unnudge")) {
-		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | cell ADDRESS [TURNS] | hunt [MINUTES] | shared [MHZ [DELAY]] | stock\n   options: ram=mV shift=7 (one write delay for all lanes) vref2=-2 (channel 2 down two steps)\n");
+		say("miflab base | try MHZ [mV] | climb FROM TO [mV] | proof MHZ [mV] | sweep MHZ [MHZ ...] | tune FROM TO [STEP] | table | levers FROM TO | rltest [N] | hop MHZ [mV] [MIN] | quiet [SECONDS] | lines [MHZ] | latency [MHZ ...] | nudge LANE+N ... | unnudge | untune | vref | cells [ROUNDS] | cell ADDRESS [TURNS] | hunt [MINUTES] | shared [MHZ [DELAY]] | stock\n   options: ram=mV shift=7 rshift=3 (one write and one read delay for all lanes) vref2=-2 (channel 2 down two steps)\n");
 		return 2;
 	}
 	if (!strcmp(cmd, "unnudge")) {

@@ -61,9 +61,9 @@ with each refresh rate in turns.
 `miflab hunt [MINUTES]`: catches stock errors with their full address, with new memory each round. A
 bad cell stays at one address, a stray write by software moves around.
 
-`miflab shared [MHZ [DELAY]]`: does one write delay for all lanes do, through a field the kernel's
-own speed table has? Screen off, stops at the first wrong word. The option `shift=7` then uses it for
-try, climb and hop.
+`miflab shared [MHZ [DELAY]]`: tried one write delay through PHY_DVFS_CON0, a field the kernel's own
+speed table has. It does nothing on the SM-G928F. The option `shift=7` (`rshift=3` for reads) puts one
+value into all lanes' offset registers instead, for try, climb and hop.
 
 `miflab latency [MHZ ...]`: read latency 32, 36 and 40 at the speeds they are made for. The
 chips allow each one only between two clocks (with DBI: 32 up to 1600 MHz, 36 up to 1866, 40
