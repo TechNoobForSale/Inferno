@@ -157,10 +157,12 @@ static double gpu_bandwidth(int kind, double secs)
 	double t0, t;
 
 	g_begin(prog);
+	glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, g_buf[1]);
 	g_run(prog, 0);		/* wakes the GPU, not timed */
 	parts += GBUF / GPART;
 	glFinish();
 	uint64_t bytes = 0;
+	phase = 1;
 	t0 = now();
 	do {
 		for (int k = 0; k < 2; k++)
@@ -175,6 +177,7 @@ static double gpu_bandwidth(int kind, double secs)
 		glFinish();
 		t = now();
 	} while (t - t0 < secs);
+	phase = 2;
 	return g_end(parts, &r) ? -1 : bytes / (t - t0) / 1e9;
 }
 
