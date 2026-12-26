@@ -7,7 +7,7 @@ usage: bake.py --limits Image Image.out
 --limits only lifts the two limits that hold the RAM at 1464 MHz. All speeds, timings and
 voltages stay Samsung's, no code is added.
 
---fast also adds a new top speed, 1744 to 1904 MHz in steps of 16. 1872 and 1856 MHz failed
+--fast also adds a new top speed, 1744 to 1904 MHz in steps of 4. 1872 and 1856 MHz failed
 under a full 3D load on the test phone, 1792 MHz passed, see docs/findings.md.
 
 --capped starts at 1552 MHz at most, until somebody writes the new speed in kHz to
@@ -28,7 +28,7 @@ UV = 900000
 ap = argparse.ArgumentParser(usage=__doc__)
 what = ap.add_mutually_exclusive_group(required=True)
 what.add_argument('--limits', action='store_true')
-what.add_argument('--fast', type=int, choices=range(1744, 1905, 16))
+what.add_argument('--fast', type=int, choices=range(1744, 1905, 4), metavar="MHZ")
 ap.add_argument('--capped', action='store_true')
 ap.add_argument('files', nargs='+')
 arg = ap.parse_args()

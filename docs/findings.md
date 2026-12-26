@@ -60,7 +60,7 @@ RAM runs from the second PLL, 83,750 round trips were clean. In the kernel this 
 
 | Speed | Results with centred lanes, 900 mV unless noted |
 |---:|---|
-| 1792 | 988 GB clean with Samsung's delays. **3DMark Slingshot Extreme Unlimited passed**, longer use is being tested (section 9) |
+| 1792 | 988 GB clean with Samsung's delays. **3DMark Slingshot Extreme Unlimited passed**, and it is stable in daily use so far (section 9). The release speed |
 | 1856 | 503 GB clean. **3DMark ran through once and froze the phone the second time** (section 9) |
 | 1872 | Always clean in memory tests: 340, 496 and 503 GB with the module, 990 GB with the first finished kernel, which gave it 1000 mV by mistake. **Crashed twice in 3DMark** (section 9) |
 | 1888 | 340 GB clean |
@@ -69,13 +69,15 @@ RAM runs from the second PLL, 83,750 round trips were clean. In the kernel this 
 | 1936 | Always failed: after 23 and 196 GB at 900 mV, after 300 GB at 950 mV |
 
 The limit moves a little from start to start, probably because the bootloader trains slightly differently each time.
-**The amounts of data are memory tests, and those are not enough.** 1792 MHz is the only speed above 1552 MHz that has not failed in
-3DMark so far. It is not proven for daily use yet.
+**The amounts of data are memory tests, and those are not enough.** 1792 MHz is the only speed above 1552 MHz that
+has been in 3DMark and has not failed there, which is why it is the release speed.
 
 Switching at 1856 MHz: 83,750 round trips to lower speeds without wrong data. At 1872 MHz: 83,600 round trips to lower speeds with each lane's own delays, 55,900 with the shared delays, and
 58,009 with the finished kernel's own code. No wrong data in any of them.
 
-The first 1600 MHz are inside the LPDDR4 specification for this read latency. 1856 MHz is an overclock of the RAM chips.
+Up to 1600 MHz is inside the LPDDR4 specification for this read latency. 1792 MHz is an overclock of the RAM chips.
+
+The PLL can do any multiple of 4 MHz. The 16 MHz steps in this table are only the grid of the tests.
 
 ## 6. What didn't help above 1920 MHz
 

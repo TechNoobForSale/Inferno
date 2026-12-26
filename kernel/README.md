@@ -4,8 +4,8 @@
 into Inferno. There are two ways to build it:
 
 - `--limits` only lifts Samsung's two 1464 MHz limits. 125 bytes change, most of them in the kernel's name. No new code.
-- `--fast MHZ` also adds a faster RAM step, with 400 bytes of new code in unused padding. **1872 and 1856 MHz
-  failed in 3DMark. 1792 MHz passed and is still being tested**, see [findings](../docs/findings.md), section 9.
+- `--fast MHZ` also adds a faster RAM step, with 400 bytes of new code in unused padding. The release uses 1792 MHz.
+  **1856 and 1872 MHz failed in 3DMark**, see [findings](../docs/findings.md), section 9.
 
 | File | |
 |---|---|
@@ -39,6 +39,9 @@ You need Python 3, the Android NDK (r26d was used, only for `--fast`) and `Infer
    kernel/mif/pack.sh --autostart 1792 Inferno-MIFLAB-G928F-GPU772.zip Image.1792 "Inferno 1792 for SM-G928F: 1792 MHz RAM, 30 s after the boot" Inferno-1792-G928F.zip
    ```
 
+The TEST zip is the same without `--autostart 1792`, under the name `Inferno 1792 TEST for SM-G928F: stays at 1552 MHz until told otherwise`.
+The files must come out like this:
+
 | File | SHA-256 |
 |---|---|
 | `Image.lab` | `01e3fc50…6f10` |
@@ -46,6 +49,7 @@ You need Python 3, the Android NDK (r26d was used, only for `--fast`) and `Infer
 | `Image.1792` | `35bc62a1…eca6` |
 | `Inferno-1552-G928F.zip` | `3429090a…ac8b` |
 | `Inferno-1792-G928F.zip` | `c9bd2852…d6d6` |
+| `Inferno-1792-TEST-G928F.zip` | `70694a26…d48e` |
 
 - **Keep Samsung's module check:** leave out `patch_lkmauth.py` and give `bake.py` the original `Image`.
 - **Your own delays:** add eight hex words to `bake.py`, writing for channels 0 to 3, then reading. `605` means 6 steps for
