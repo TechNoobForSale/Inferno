@@ -54,6 +54,9 @@ class Kernel:
             for i, x in enumerate(v[1]): u.reg_write(X[i], x & M64)
             u.reg_write(UC_ARM64_REG_PC, self.addr(v[0])); return
         u.reg_write(X[0], int(v) & M64); u.reg_write(UC_ARM64_REG_PC, u.reg_read(UC_ARM64_REG_LR))
+    def callers(self):                                               # from the saved frame pointers
+        fp = self.u.reg_read(UC_ARM64_REG_X29)
+        while STACK < fp < STACK + 0xf000: yield self.where(self.r64(fp + 8)); fp = self.r64(fp)
     def where(self, a):
         n = [x for x in self.names if x[0] <= a]
         return '%#x (%s+%#x)' % (a, n[-1][1], a - n[-1][0]) if n else hex(a)
@@ -66,7 +69,7 @@ class Kernel:
             if 'x%d' % i not in regs: u.reg_write(X[i], keep[i - 19])
         u.reg_write(UC_ARM64_REG_SP, STACK + 0xf000); u.reg_write(UC_ARM64_REG_LR, END)
         try: u.emu_start(self.addr(f), END, count=limit)
-        except UcError as e: raise SystemExit('%s at %s, x30 %s' % (e, self.where(u.reg_read(UC_ARM64_REG_PC)), self.where(u.reg_read(UC_ARM64_REG_LR))))
+        except UcError as e: raise SystemExit('%s at %s, called from %s' % (e, self.where(u.reg_read(UC_ARM64_REG_PC)), ', '.join([self.where(u.reg_read(UC_ARM64_REG_LR)), *self.callers()])))
         if self.error: raise self.error
         assert u.reg_read(UC_ARM64_REG_PC) == END, 'stuck at ' + self.where(u.reg_read(UC_ARM64_REG_PC))
         assert u.reg_read(UC_ARM64_REG_SP) == STACK + 0xf000 and all('x%d' % i in regs or u.reg_read(X[i]) == keep[i - 19] for i in range(19, 29)), 'registers not restored'

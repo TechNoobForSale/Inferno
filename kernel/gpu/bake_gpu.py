@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Adds two GPU steps above 852 MHz to the GPU772 kernel image.
+"""Adds two GPU steps above 852 MHz to the GPU772 kernel image, and /sys/kernel/gpu for
+monitoring apps (gpu_files.c).
 
 usage: bake_gpu.py [--mhz 1052 940] [--add UV UV] [--name TEXT] Image Image.out kallsyms.txt LLVM_BIN_DIR
        bake_gpu.py --dt dt dt.out
@@ -112,16 +113,24 @@ u64(BASE + 0x2c20, STATE + 196, DROP - 4, 'gpu_uv')
 # ---- code -------------------------------------------------------------------
 here = os.path.dirname(os.path.abspath(__file__))
 ext = {n: sym[n] for n in ('gpu_dvfs_decide_max_clock', 'cal_get_table_ver', 'exynos7420_cl_dvfs_stop', 'exynos7420_cl_dvfs_start')}
-ext.update(GPU_CAP=STATE + 300, pll_wait_done=0xffffffc000833158)
+ext.update(GPU_CAP=STATE + 300, pll_wait_done=0xffffffc000833158, pkbdev=0xffffffc001700c18, kernel_kobj=0xffffffc0016a4b30)
+ext.update({n: sym[n] for n in ('gpu_control_is_power_on', 'snprintf', 'show_clock', 'gpu_create_sysfs_file', 'kobject_create_and_add', 'sysfs_create_files')})
+assert struct.unpack('<Q', get(sym['__ksymtab_kernel_kobj'], 8))[0] == ext['kernel_kobj']
+CONST = ATTR2 + 16 * 62                                             # read-only data behind the settings
 with tempfile.TemporaryDirectory() as d:
     R = lambda *c: subprocess.run([os.path.join(llvm, c[0]), *c[1:]], check=True, capture_output=True, text=True).stdout
     R('clang', '-target', 'aarch64-linux-gnu', '-c', '-DADD0=%d' % ADD[0], '-DADD1=%d' % ADD[1], '-DRATE0=%d' % (MHZ[0] * 10**6), '-DRATE1=%d' % (MHZ[1] * 10**6), here + '/cave_gpu.S', '-o', d + '/c.o')
-    R('ld.lld', '-Ttext=%#x' % CAVE, '-e', '%#x' % CAVE, *['--defsym=%s=%#x' % x for x in ext.items()], d + '/c.o', '-o', d + '/c.elf')
-    R('llvm-objcopy', '-O', 'binary', '-j', '.text', d + '/c.elf', d + '/c.bin')
-    code = open(d + '/c.bin', 'rb').read()
+    R('clang', '-target', 'aarch64-linux-gnu', '-mcpu=cortex-a53', '-Os', '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-pic', '-mgeneral-regs-only', '-ffixed-x18',
+      '-fno-stack-protector', '-fomit-frame-pointer', '-fno-asynchronous-unwind-tables', '-c', here + '/gpu_files.c', '-o', d + '/f.o')
+    open(d + '/c.lds', 'w').write('''SECTIONS { . = %#x; .code : { *c.o(.text) *f.o(.text) } . = %#x; .const : { *(.rodata*) }
+        .bad : { *(.data*) *(.bss*) } ASSERT(SIZEOF(.bad) == 0, "data") }''' % (CAVE, CONST))
+    R('ld.lld', '--fix-cortex-a53-843419', '-T', d + '/c.lds', *['--defsym=%s=%#x' % x for x in ext.items()], d + '/c.o', d + '/f.o', '-o', d + '/c.elf')
+    for s in ('code', 'const'): R('llvm-objcopy', '-O', 'binary', '-j', '.' + s, d + '/c.elf', d + '/' + s)
+    code, const = (open(d + '/' + s, 'rb').read() for s in ('code', 'const'))
     at = {l.split()[2]: int(l.split()[0], 16) for l in R('llvm-nm', d + '/c.elf').splitlines()}
 assert at['new_gpu_configure'] == CAVE and CAVE + len(code) <= CAVE_END, hex(len(code))
 put(CAVE, bytes(len(code)), code, 'padding')
+assert CONST + len(const) <= 0xffffffc00106b000; put(CONST, bytes(len(const)), const, 'read-only padding')
 
 def br(va, to, link=1): return 0x14000000 | link << 31 | (to - va >> 2 & 0x3ffffff)
 configure, margin = 0xffffffc000207a10, 0xffffffc000207ac8           # Zero's versions
@@ -133,6 +142,7 @@ for va, old, new in ((0xffffffc00053c728, configure, 'new_gpu_configure'),
                      (0xffffffc00053afa4, sym['exynos7420_cl_dvfs_start'], 'new_gpu_cl_start'),
                      (0xffffffc00053b964, sym['exynos7420_cl_dvfs_start'], 'new_gpu_cl_start')):
     u32(va, br(va, old), br(va, at[new]), new)
+u32(0xffffffc000536ac0, br(0xffffffc000536ac0, sym['gpu_create_sysfs_file']), br(0xffffffc000536ac0, at['new_gpu_files']), 'sysfs')
 u32(0xffffffc0005379d0, 0xb8b9d821, br(0xffffffc0005379d0, at['new_gpu_hpm']), 'speed monitor')
 u32(0xffffffc0008331bc, 0xf9401a60, br(0xffffffc0008331bc, at['new_pll_wait'], 0), 'PLL wait')
 
