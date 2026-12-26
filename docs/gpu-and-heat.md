@@ -20,6 +20,7 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 | 18:57 | 1052 MHz, 975 mV again | The whole phone froze |
 | 19:14 | 972 MHz, 950 mV | 9 wrong pixels after 6 s, off by one, 62 °C |
 | 19:14 | 972 MHz, 975 mV | 319 wrong pixels at once, off by one, 47 °C |
+| 19:30 | 940 MHz, 925 mV, RAM at 1812 MHz, 3DMark Slingshot | **Froze in graphics test 2.** GPU or RAM not known: 1812 MHz had no 3DMark pass before |
 
 - 940 MHz is real, by the arithmetic. 1052 MHz has never drawn a full test yet.
 - **Sorted by speed × voltage, which is roughly the GPU's current, the results split cleanly** (852 MHz at 925 mV = 1):
@@ -48,6 +49,11 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
   700 mV, all twelve voltages as planned, RAM 1812 MHz at 900 mV.
 - RAM: the owner takes 1812 MHz as the ceiling of this phone, since 1856 froze under a heavy 3D load.
 - DevInfo Overlay shows the GPU's speed and load on this kernel (18:50).
+
+- So 30 s clean in `gpulab` isn't enough, as with the RAM: 3DMark decides.
+- **The heat guard works on the phone** (19:20, beta 3, a CPU load of about 5 s): 35 to 93 °C in 4 s, one step down from 2100 to 2000 MHz at the
+  93 °C line, back at 2100 a second later. It was printed once per second, so the peak between two lines isn't known. The guard also
+  steps down early when the temperature climbs fast. Where it settles in a long load is still open.
 
 What else could stop the speed, read in the source:
 
