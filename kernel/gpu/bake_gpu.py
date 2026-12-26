@@ -2,7 +2,7 @@
 """Adds GPU steps above 852 MHz to the GPU772 kernel image, and /sys/kernel/gpu for
 monitoring apps (gpu_files.c).
 
-usage: bake_gpu.py [--mhz 1052,1004,972,940] [--add UV,UV,UV,UV] [--name TEXT] Image Image.out kallsyms.txt LLVM_BIN_DIR
+usage: bake_gpu.py [--mhz 940,904,872] [--add UV,UV,UV] [--name TEXT] Image Image.out kallsyms.txt LLVM_BIN_DIR
        bake_gpu.py --dt dt dt.out
 
 Image is GPU772 itself or one that kernel/mif/bake.py made from it. The phone still
@@ -27,8 +27,8 @@ MAX_UV = 1100000
 
 ap = argparse.ArgumentParser(usage=__doc__)
 ap.add_argument('--dt', action='store_true')
-ap.add_argument('--mhz', type=lambda t: [int(x) for x in t.split(',')], default=[1052, 1004, 972, 940])
-ap.add_argument('--add', type=lambda t: [int(x) for x in t.split(',')], default=[175000, 75000, 50000, 25000])
+ap.add_argument('--mhz', type=lambda t: [int(x) for x in t.split(',')], default=[940, 904, 872])
+ap.add_argument('--add', type=lambda t: [int(x) for x in t.split(',')], default=[37500, 25000, 12500])
 ap.add_argument('--name')
 ap.add_argument('files', nargs='+')
 arg = ap.parse_args()

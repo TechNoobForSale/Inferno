@@ -66,9 +66,10 @@ What else could stop the speed, read in the source:
 
 ## The clock
 
-- The GPU's PLL makes 24 MHz × M / 6 **[S]**, so the speeds are 4 MHz apart. The new steps are 940 (M = 235), 972 (243),
-  1004 (251) and 1052 (263). M / P / S and nothing else, so the speed is real if the PLL locks. Beta 1 had only 940 and 1052.
-- 1052 stays in as a lottery step: the test phone hangs or freezes there, another chip may not.
+- The GPU's PLL makes 24 MHz × M / 6 **[S]**, so the speeds are 4 MHz apart. Since beta 5 the new steps are 872 (M = 218),
+  904 (226) and 940 (235). M / P / S and nothing else, so the speed is real if the PLL locks. Beta 1 had 940 and 1052, beta 2 and 3
+  also 972 and 1004.
+- 940 stays in as a lottery step for better chips. 972, 1004 and 1052 were taken out by the owner's decision, because the test phone fails there.
 - 1052 MHz is 5 % above the 1000 MHz that Samsung's later code gives as the limit of this PLL type.
 - Samsung's code waits for the lock without end. If the PLL can't do one of the new speeds, the patch sets it to 772 MHz
   after 1 ms and the kernel reports 772 **[E]**.
@@ -83,10 +84,12 @@ What else could stop the speed, read in the source:
 | 700 | 825 | |
 | 772 | 862.5 | |
 | 852 | 925 | |
-| 940 | clean at 925 and 950 for 30 s | Kernel's default: 25 mV over 852 MHz (beta 1: 75) |
-| 972 | wrong pixels at 950 and 975 | 50 mV over 852 MHz. Too much, by the results above |
-| 1004 | not tested yet | 75 mV over 852 MHz |
-| 1052 | hangs up to 1000 | 175 mV over 852 MHz |
+| 872 | not tested yet | Beta 5: 12.5 mV over 852 MHz |
+| 904 | not tested yet | 25 mV over 852 MHz |
+| 940 | clean at 925 and 950 for 30 s, froze in 3DMark at both with 1812 MHz RAM | 37.5 mV over 852 MHz (beta 1: 75, beta 3: 25) |
+| 972 | wrong pixels at 950 and 975 | Taken out. Beta 3: 50 mV over 852 MHz |
+| 1004 | never tested | Taken out. Beta 3: 75 mV over 852 MHz |
+| 1052 | hangs up to 1000 | Taken out. 175 mV over 852 MHz, at most 1000 |
 
 No default goes above 1000 mV. The first estimate, 993 to 1004 mV for 940 MHz, was too high.
 

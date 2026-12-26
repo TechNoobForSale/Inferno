@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + '/..')
 import dt, emu
 
 image, tree, kallsyms = sys.argv[1:4]
-ADD = [int(x) for x in (sys.argv[4] if len(sys.argv) > 4 else '175000,75000,50000,25000').split(',')]; ROWS = 8 + len(ADD)
+ADD = [int(x) for x in (sys.argv[4] if len(sys.argv) > 4 else '37500,25000,12500').split(',')]; ROWS = 8 + len(ADD)
 node, = [x for x in dt.props(open(tree, 'rb').read()).values() if x.get('regulator-name', (0, b''))[1] == b'vdd_g3d\0']
 MAX_UV, MIN_UV = (struct.unpack('>I', node['regulator-%s-microvolt' % x][1])[0] for x in ('max', 'min'))
 PLL_ROWS, TAB, STATE = 0xffffffc00106a8c0, 0xffffffc0013414e0, 0xffffffc001540448
@@ -191,7 +191,7 @@ USER = [(852, 925000), (772, 862500), (700, 825000), (600, 781250), (544, 750000
 p = Phone(7, USER); k = p.k; ALL = [r[0] for r in p.rows()]
 assert p.ctx32(0x68) == ROWS and p.folder == 'gpu' and [f[0] for f in p.files] == ['gpu_busy', 'gpu_clock']
 p.go(TOP); p.state(772)                                             # still capped as after a start
-assert p.write(CAP_FILE, '%d\n' % TOP) == 5 and p.show(CAP_FILE, k.r64(CAP_FILE + 16)) == '%d\n' % TOP
+assert p.write(CAP_FILE, '%d\n' % TOP) == len('%d\n' % TOP) and p.show(CAP_FILE, k.r64(CAP_FILE + 16)) == '%d\n' % TOP
 assert p.write(CAP_FILE, str(TOP + 1)) == p.write(CAP_FILE, str(MID - 1)) == p.write(CAP_FILE, '') == -22
 for a in ALL:
     for b in ALL:
