@@ -159,7 +159,7 @@ From [`kernel/gpu/bake_gpu.py`](../kernel/gpu/bake_gpu.py) and [`kernel/heat/bak
 | `0xffffffc000207c90` | Throttling: `heat_guard()` |
 | `0xffffffc0007b7344` to `…75dc` | Throttling: the rest, in the place of `step_wise_throttle()` |
 | `0xffffffc00152fe08`, `0xffffffc0007ba198` | Pointer to the throttling function, hook in `exynos_tmu_read()` |
-| `0xffffffc0015405a8` | Its 48 bytes of memory |
+| `0xffffffc0015405c8` | Its 48 bytes of memory (up to beta 2 `…5a8`, which overlaps the voltages from the 11th GPU step on) |
 
 `struct exynos_context` (GPU driver): table `0x60`, number of rows `0x68`, present level `0x6c`, load `0x70`, highest and lowest lock
 `0x98` and `0x9c`, clock `0x10c`, voltage `0x110`, cold extra voltage `0x114`, highest clock `0x118`, its limit `0x11c`, lowest `0x120`,

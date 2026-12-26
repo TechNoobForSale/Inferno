@@ -88,6 +88,8 @@ No default goes above 1000 mV. The first estimate, 993 to 1004 mV for 940 MHz, w
   applies to some power chips together with 31.25 mV more. So the limit is probably about 6 A **[S, ?]**. At 1052 MHz and 1100 mV the
   GPU takes roughly 1.45 times the current and 1.75 times the power of 852 MHz at 925 mV **[?]**. A sudden switch-off or freeze
   under load can therefore be the supply, and then more voltage makes it worse.
+  The workaround writes `0x86` to register `0xC0` of the power chip, if bit 5 of register `0x59` is clear **[S]**. What the value means isn't
+  documented there. Nobody should raise a supply's current limit without knowing the coil and the board behind it.
 - `vdd_g3d` reads 500 mV while the GPU is idle. That is Samsung's standby voltage (second register of BUCK6, switched by a pin) **[S]**.
 - `get_match_volt()` returns the domain's highest voltage for a speed that isn't in the table, as with the RAM. The new steps
   set their own.
