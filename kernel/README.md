@@ -14,6 +14,7 @@ into Inferno. There are two ways to build it:
 | `emu_bake.py`, `emu_limits.py` | Run the patched kernel's own RAM code in an emulator: all level changes, limits, heat, sleep, start |
 | `pack.sh` | Puts the kernel into a flashable zip |
 | `init.inferno.rc`, `ramdisk.sh` | The start script (fast step 30 seconds after the boot) and how the installer adds or removes it |
+| `ssrm.rc` | Goes into the start script with `--no-ssrm`: takes the GPU and CPU limits away from Samsung's heat service. Only Kernel Zero 2 uses it |
 | `block_page.py` | Keeps Android off the page of a bad RAM cell, for one phone. Never tried on a phone |
 
 ## Insomniac Kernel Zero 2
@@ -26,7 +27,7 @@ python3 kernel/mif/bake.py --fast 1812 --capped Image.lab Image.ram kallsyms.txt
 python3 kernel/gpu/bake_gpu.py --name "3.10.61-Insomniac Kernel Zero 2" Image.ram Image.gpu kallsyms.txt $LLVM
 python3 kernel/heat/bake_heat.py Image.gpu Image.full kallsyms.txt $LLVM
 python3 kernel/gpu/bake_gpu.py --dt dt dt.gpu && python3 kernel/heat/bake_heat.py --dt dt.gpu dt.heat
-kernel/mif/pack.sh --dt dt.heat --autostart 1812 Insomniac-Kernel-Zero-G928F-Nougat.zip Image.full "Insomniac Kernel Zero 2 …" out.zip
+kernel/mif/pack.sh --dt dt.heat --autostart 1812 --no-ssrm Insomniac-Kernel-Zero-G928F-Nougat.zip Image.full "Insomniac Kernel Zero 2 …" out.zip
 
 python3 kernel/mif/emu_bake.py Image.full kallsyms.txt inferno_mif.ko     # RAM
 python3 kernel/gpu/emu_gpu.py Image.full dt.heat kallsyms.txt             # GPU driver, all chip grades
@@ -34,7 +35,8 @@ python3 kernel/heat/emu_heat.py Image.full dt.heat kallsyms.txt           # thro
 python3 kernel/test_zip.py out.zip Insomniac-Kernel-Zero-G928F-GPU772.img # installer
 ```
 
-**Release 2.0.0** (26 December): `Image.full` 0d8e244f…7f86, zip 678f53cf…add6. It is beta 5 with another name, 16 bytes differ. The Zero repository has
+**Release 2.0.0** (26 December): `Image.full` 0d8e244f…7f86, zip 643c4e80…6909. The kernel is beta 5 with another name, 16 bytes differ, and the start script
+also switches off the limits of Samsung's heat service. A first zip without that, 678f53cf…add6, was never published. The Zero repository has
 a copy of these scripts under `zero2/`. Beta 5 calls itself `3.10.61-Insomniac Zero 2 beta 5`: `Image.full` 37c49899…75ac, zip ec0e4bb9…2091. Beta 3 was built with
 `--mhz 1052,1004,972,940 --add 175000,75000,50000,25000` and calls itself `3.10.61-Insomniac Zero 2 beta 3`: `Image.full` 091e01fe…4224, zip 7e9a218b…180e. The RAM image and `dt.heat`
 are those of beta 1. Beta 2 had a memory overlap, see [docs/gpu-and-heat.md](../docs/gpu-and-heat.md). Give every build its own name, or hKtweaks shows voltages it saved for another step list.

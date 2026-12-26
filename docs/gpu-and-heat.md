@@ -202,8 +202,18 @@ On 26 December at 20:48 the GPU sat at 544 MHz in 3DMark's graphics test 2 with 
 | 4 | PM QoS |
 
 It was SSRM. It goes by the temperature of the phone's body, not of the chip: its log showed `AP = 560, PST = 554` (tenths of a degree) shortly before, and it held the big cores
-at 1500 MHz as well (`SIOP_ARM_MAX`). It is part of the ROM, so every kernel has it, and the kernel patch leaves it alone. **A long benchmark on a warm phone can
+at 1500 MHz as well (`SIOP_ARM_MAX`). It is part of the ROM, so every kernel has it. **A long benchmark on a warm phone can
 therefore run at 544 MHz without saying so.** Check the slots, or `time_in_state` before and after. How much of the passes above ran capped isn't known.
+At 20:50 `time_in_state` stood at 114 s for 852 MHz and 72 s for 544 MHz, for all runs since its last reset together, some of them on the `Static` governor. The battery had only 30.1 °C then.
+
+**Kernel Zero 2.0.0 takes both limits away**, 30 seconds after the boot, in the start script of the RAM ([`kernel/mif/ssrm.rc`](../kernel/mif/ssrm.rc), `pack.sh --no-ssrm`). SSRM runs inside Android's
+`system_server`, so it can't be stopped by itself. It writes as the user `system`, and the ROM's start scripts open two files for that user: `dvfs_max_lock` (GPU) and `/sys/power/cpufreq_max_limit`
+(CPU) **[S]**. The script gives both back to root and then writes "no limit", 0 for the GPU and -1 for the CPU. The kernel's handlers accept both values: read in the source for the GPU, in the
+source and the compiled kernel for the CPU **[S]**. That SSRM's CPU limit goes through this file is the likeliest way, but not seen on the phone yet **[?]**.
+
+- What stays: `heat.c`, Samsung's hard stops, the hardware's 115 °C, and SSRM's limits for charging and the screen.
+- What goes: the only limit that looked at the outside of the phone. Very likely also the CPU limit of Samsung's power saving mode **[?]**.
+- Root apps can still set limits in both files.
 
 The governor `Static` in the driver is a test governor: it walks up and down through all speeds, whatever the load. Not for benchmarks.
 
