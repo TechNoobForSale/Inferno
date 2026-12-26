@@ -21,7 +21,7 @@ crash since 26 December 2026, so not for long yet. 1856 and 1872 MHz were just a
 3DMark, so please do the test below.
 
 **The newer kernel is [Insomniac Kernel Zero 2](https://github.com/TechNoobForSale/Insomniac-Kernel-Zero):** 1812 MHz RAM, GPU steps above 852 MHz and
-gradual throttling. 1812 MHz passed 3DMark Slingshot on the same phone. The two kernels below are the RAM work on its own:
+gradual throttling. 1812 MHz passed 3DMark Slingshot several times on the same phone. The two kernels below are the RAM work on its own:
 
 | | RAM | For |
 |---|---|---|
