@@ -66,6 +66,8 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 - **Untested lever: the timing of the GPU's own memories** (`G3D_EMA_RF2_UHD_CON`, SYSREG + 0x1224, value `mcs << 4 | 1`). The
   driver sets it with every voltage change (`exynos_set_ema`). Samsung's default is 1 from 700 mV up and 3 below, so 3 is probably
   the slow setting **[?]**. The test phone's fuses say 3 for 0.7, 0.8 and 0.9 V (`g3d_mcs_0_9V = 3` in the boot log), so it is 3 at every voltage.
+  All other memory timing fuses of this chip (big and small cores, INT, CAM) are 0, which means "use the default", so the GPU's were
+  set on purpose at the factory. Whether other S6 phones have the same is unknown. If this is ever tried: 2 first, then 1.
 - The phone's GPU driver is **r15p0** (`drivers/gpu/arm/t7xx/r15p0` in Samsung's later sources), not t72x/r5p0. Samsung's power
   allocator (IPA) is active in it from 80 degrees, but it goes by the thermistor on the board, not by the chip, so it plays no part here.
 - **What the log of the 904 MHz crash says** (`last_kmsg`, cut at 512 KB, so the 872 MHz crash isn't in it): last kernel line
