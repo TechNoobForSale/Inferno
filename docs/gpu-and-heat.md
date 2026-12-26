@@ -26,6 +26,8 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 | 19:49 | 940 MHz, 975 mV, 3DMark Slingshot | Froze at a similar point and temperature |
 | 19:55 | 904 MHz, 925 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | Got further, then froze. More voltage wasn't tried: above 900 mV the phone gets very hot (owner) |
 | 19:58 | 872 MHz, 900 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | **Froze too**, reset reason `DPON` = watchdog |
+| 20:09 | **852 MHz, 887.5 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot** | **Passed**, with a slightly higher score from the faster RAM (owner; no numbers given). First 3DMark pass at 1812 MHz RAM. 875 mV had passed before, on the old kernel |
+| 20:15 | 872 MHz, 925 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | Froze, but **much further on than at 900 mV** |
 
 - 940 MHz is real, by the arithmetic. 1052 MHz has never drawn a full test yet.
 - **Sorted by speed × voltage, which is roughly the GPU's current, the results split cleanly** (852 MHz at 925 mV = 1):
@@ -57,9 +59,15 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 
 - So 30 s clean in `gpulab` isn't enough, as with the RAM: 3DMark decides.
 - **940 MHz is out for this phone:** 3DMark freezes at 925, 950 and 975 mV, at a similar point. So voltage alone isn't what it lacks.
-- **No step above 852 MHz has passed 3DMark yet, and 852 MHz itself hasn't been run on Zero 2.** Its good record is from the
-  old kernel, which held the RAM at 1464 MHz from GPU 700 MHz up, so the GPU waited for data more. Control run open: 852 MHz at
-  887.5 mV on beta 5.
+- **The limit is the chip, not the kernel.** 852 MHz passes on the same kernel, and 872 MHz gets much further with 925 mV than with
+  900 mV. A kernel fault or a current limit wouldn't improve with more voltage. No step above 852 MHz has passed 3DMark on this phone.
+- **Price of 872 MHz** (estimate from speed x voltage squared, without leakage, against 852 MHz at 887.5 mV): 2.3 % more speed for
+  about 11 % more GPU power at 925 mV and 17 % at 950 mV.
+- **Untested lever: the timing of the GPU's own memories** (`G3D_EMA_RF2_UHD_CON`, SYSREG + 0x1224, value `mcs << 4 | 1`). The
+  driver sets it with every voltage change (`exynos_set_ema`). Samsung's default is 1 from 700 mV up and 3 below, so 3 is probably
+  the slow setting **[?]**. The test phone's fuses say 3 for 0.7, 0.8 and 0.9 V (`g3d_mcs_0_9V = 3` in the boot log), so it is 3 at every voltage.
+- The phone's GPU driver is **r15p0** (`drivers/gpu/arm/t7xx/r15p0` in Samsung's later sources), not t72x/r5p0. Samsung's power
+  allocator (IPA) is active in it from 80 degrees, but it goes by the thermistor on the board, not by the chip, so it plays no part here.
 - **What the log of the 904 MHz crash says** (`last_kmsg`, cut at 512 KB, so the 872 MHz crash isn't in it): last kernel line
   at 19:54:19, no panic, no error, bootloader running at 19:54:47 with `WDT_RST (0x1000000)` and 76/75/75/71 degrees. The chip
   stopped answering and the hardware watchdog restarted it. No `gpu temperature state` line, so Samsung's 98 degree stop never
@@ -105,8 +113,8 @@ What else could stop the speed, read in the source:
 | 600 | 781.25 | |
 | 700 | 825 | |
 | 772 | 862.5 | |
-| 852 | 925 | |
-| 872 | froze in 3DMark at 900 mV | Beta 5: 12.5 mV over 852 MHz |
+| 852 | 925 | Passes 3DMark at 887.5 mV |
+| 872 | froze in 3DMark at 900 and 925 mV | Beta 5: 12.5 mV over 852 MHz |
 | 904 | froze in 3DMark at 925 mV | 25 mV over 852 MHz |
 | 940 | clean at 925 and 950 for 30 s, froze in 3DMark at 925, 950 and 975 | 37.5 mV over 852 MHz (beta 1: 75, beta 3: 25) |
 | 972 | wrong pixels at 950 and 975 | Taken out. Beta 3: 50 mV over 852 MHz |
