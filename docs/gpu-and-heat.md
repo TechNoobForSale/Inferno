@@ -1,7 +1,8 @@
 # The GPU above 852 MHz, and gradual throttling
 
 Written on 26 December 2026 for Insomniac Kernel Zero 2, which joins Inferno's RAM step with this. **[E]** means checked in the
-emulator with the kernel's own code, **[S]** read in Samsung's source or the image, **[?]** estimated. **Nothing on this page has run on a phone yet.**
+emulator with the kernel's own code, **[S]** read in Samsung's source or the image, **[?]** estimated. The first build started on the
+phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. Nothing else here has a result from the phone yet.
 
 ## The clock
 
@@ -26,8 +27,11 @@ emulator with the kernel's own code, **[S]** read in Samsung's source or the ima
 
 - Samsung's device tree allows 1000 mV for this supply (BUCK6, `vdd_g3d`). The kernel never goes above that by itself. By hand,
   through `volt_table`, it takes up to 1100 mV, and the device tree's limit is raised for that.
-- The current limit of BUCK6 is unknown. At 1052 MHz and 1100 mV the GPU draws roughly 1.75 times the power of 852 MHz at
-  925 mV **[?]** (speed × voltage²), so a shut-down under load could also be the supply.
+- BUCK6 has an over-current limit. Samsung's driver (`s2mps15.c`) only mentions it in a workaround called "fix g3d ocp 6A", which it
+  applies to some power chips together with 31.25 mV more. So the limit is probably about 6 A **[S, ?]**. At 1052 MHz and 1100 mV the
+  GPU takes roughly 1.45 times the current and 1.75 times the power of 852 MHz at 925 mV **[?]**. A sudden switch-off or freeze
+  under load can therefore be the supply, and then more voltage makes it worse.
+- `vdd_g3d` reads 500 mV while the GPU is idle. That is Samsung's standby voltage (second register of BUCK6, switched by a pin) **[S]**.
 - `get_match_volt()` returns the domain's highest voltage for a speed that isn't in the table, as with the RAM. The two new steps
   set their own.
 - Samsung's automatic voltage (CL-DVFS) runs in a small processor that knows eight levels. It is off for the two new ones, and
