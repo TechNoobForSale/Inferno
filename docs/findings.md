@@ -109,8 +109,8 @@ board layout of every S6 edge+ is unknown.
 - **GPU:** from 700 MHz GPU clock, the RAM was held at 1464 MHz (`GPU_PMQOS_MIF_MAX_CLOCK`). Under heavy graphics load the
   phone never used its full RAM speed.
 - **Heat:** the RAM chips report a level from 0 to 7. At level 4, which they reached at about 64 °C, they ask for twice the
-  refresh. Samsung gave them that and also capped the speed at 1464 MHz. In Inferno the cap starts at level 5. The
-  refresh rates are unchanged.
+  refresh. Samsung gave them that and also capped the speed at 1464 MHz. In Inferno 1.0 the cap starts at level 5,
+  since 26 December at level 6. The refresh rates are unchanged.
 
 ## 8. Sleep
 

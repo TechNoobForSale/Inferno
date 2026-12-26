@@ -79,7 +79,7 @@ of speeds has changed, so the values could land on the wrong ones.
   [docs/findings.md](docs/findings.md).
 - The memory controller gets 900 mV at 1792 MHz (837.5 mV at 1552 on this phone). The RAM's own voltage stays stock.
 - Two Samsung limits are lifted: 1464 MHz whenever the GPU runs at 700 MHz or more, and 1464 MHz as soon as the RAM
-  reports heat level 4 of 7. The heat limit now starts at level 5 and goes to 1552 MHz (1464 in the 1552 kernel). The
+  reports heat level 4 of 7. The heat limit now starts at level 5 (level 6 in the source since 26 December) and goes to 1552 MHz (1464 in the 1552 kernel). The
   faster refresh for warm RAM stays as Samsung made it.
 - The RAM goes back to 1552 MHz for sleep, because the bootloader wakes it at that speed.
 - **Samsung's check for kernel modules is off**, so root can load modules that Samsung didn't sign. That was needed for

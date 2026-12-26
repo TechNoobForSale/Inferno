@@ -1,0 +1,76 @@
+# The GPU above 852 MHz, and gradual throttling
+
+Written on 26 December 2026 for Insomniac Kernel Zero 2, which joins Inferno's RAM step with this. **[E]** means checked in the
+emulator with the kernel's own code, **[S]** read in Samsung's source or the image, **[?]** estimated. **Nothing on this page has run on a phone yet.**
+
+## The clock
+
+- The GPU's PLL makes 24 MHz × M / 6 **[S]**, so the speeds are 4 MHz apart. 939 and 1053 MHz were wanted, 940 (M = 235) and
+  1052 (M = 263) are the nearest. M / P / S and nothing else, so the speed is real if the PLL locks.
+- 1052 MHz is 5 % above the 1000 MHz that Samsung's later code gives as the limit of this PLL type.
+- Samsung's code waits for the lock without end. If the PLL can't do one of the two new speeds, the patch sets it to 772 MHz
+  after 1 ms and the kernel reports 772 **[E]**.
+- The phone starts with 772 MHz as the highest speed. The owner picks more in an app (`max_clock`).
+
+## The voltage
+
+| MHz | Test phone (ASV group 7) | |
+|---:|---:|---|
+| 544 | 750 mV | |
+| 600 | 781.25 | |
+| 700 | 825 | |
+| 772 | 862.5 | |
+| 852 | 925 | |
+| 940 | 993 to 1004 **[?]** | Kernel's default: 75 mV over 852 MHz, at most 1000 |
+| 1052 | 1080 to 1127 **[?]** | Kernel's default: 175 mV over 852 MHz, at most 1000 |
+
+- Samsung's device tree allows 1000 mV for this supply (BUCK6, `vdd_g3d`). The kernel never goes above that by itself. By hand,
+  through `volt_table`, it takes up to 1100 mV, and the device tree's limit is raised for that.
+- The current limit of BUCK6 is unknown. At 1052 MHz and 1100 mV the GPU draws roughly 1.9 times the power of 852 MHz at
+  925 mV **[?]** (speed × voltage²), so a shut-down under load could also be the supply.
+- `get_match_volt()` returns the domain's highest voltage for a speed that isn't in the table, as with the RAM. The two new steps
+  set their own.
+- Samsung's automatic voltage (CL-DVFS) runs in a small processor that knows eight levels. It is off for the two new ones, and
+  852 MHz is still its level 0 **[E]**.
+- Chips with ASV table 12 stay at 700 MHz. Chips whose 852 MHz voltage makes no sense stay at 772 MHz, as in Kernel Zero **[E]**.
+
+## Gradual throttling
+
+Before: at 95 °C the big cores went from 2100 to 1704 MHz at once, then 1300 and 800, up to 17 changes per second in the model.
+The GPU fell from any speed to 544 MHz. Samsung's own power allocator works from the skin sensor with a target of 90 °C and
+practically never acts. It stays as it is.
+
+Now (after the heat guard of [InsomniacQ63](https://github.com/TechNoobForSale/InsomniacQ63)):
+
+| | CPU | GPU |
+|---|---|---|
+| Limit | 98 °C | 95 °C |
+| Looks | every 20 ms from 8 °C below the limit, else every 0.5 s | the same |
+| At the limit, or there in 0.1 s at the present climb | one speed step less, three if 3 °C above | one step less |
+| 2 °C below | one step back every 0.2 s | the same |
+| Lowest | big 800 MHz. Little cores lose a quarter as many steps, down to 400 MHz once the big ones are at 800 | 350 MHz |
+| Full stops behind it | 101 °C 1300, 102 to 104 °C 800 MHz, big cores off at 103 °C (on again at 95) | Samsung's, from 98 °C |
+
+It counts down from the speed the owner has set, and puts its cap back if an app rewrites the limits. The hardware still switches the phone off at 115 °C.
+
+Results of `kernel/heat/emu_heat.py`: the kernel's code against a simple heat model. They compare the two methods and don't predict a phone.
+
+| | Before | Now |
+|---|---:|---:|
+| Warm phone, all cores: big cores on average | 1724 MHz | 1783 MHz |
+| Lowest | 1704 MHz | 1704 MHz |
+| Cool phone, all cores | 1980 MHz | 2047 MHz |
+| GPU at the top step, average / lowest | 1009 / 544 MHz | 1032 / 940 MHz |
+| Game, GPU average / lowest | 604 / 544 MHz | 761 / 700 MHz |
+
+**The RAM's own limit** is at heat level 6 now (level 5 in Inferno 1.0, 4 in Samsung's kernel). By the LPDDR4 standard's list, as an Etron data sheet prints it, levels 5 and 6 both ask
+for four times the refresh, 6 also for slower timings, and 7 means above the allowed temperature. Four times the refresh is what the kernel gives at both.
+
+## Apps that don't see the GPU
+
+[Scene](https://github.com/helloklf/vtools) reads `/sys/kernel/gpu/gpu_busy` and `gpu_clock`. Samsung has these in its later
+kernels but not in this one, whose numbers are under `/sys/devices/14ac0000.mali/`. The patch adds the two files in Samsung's format. DevInfo Overlay is closed source and very likely
+reads the same ones **[?]**.
+
+Samsung's later folder also has files that set speeds. They are left out on purpose: hKtweaks knows them too and takes the first
+place it finds, so it could end up with the wrong ones. It doesn't use the two that are there (checked in `GPUFreqExynos.java`).

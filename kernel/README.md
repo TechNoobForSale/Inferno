@@ -16,7 +16,30 @@ into Inferno. There are two ways to build it:
 | `init.inferno.rc`, `ramdisk.sh` | The start script (fast step 30 seconds after the boot) and how the installer adds or removes it |
 | `block_page.py` | Keeps Android off the page of a bad RAM cell, for one phone. Never tried on a phone |
 
+## Insomniac Kernel Zero 2
+
+`gpu/` adds 940 and 1052 MHz for the GPU and `heat/` gradual throttling, see [docs/gpu-and-heat.md](../docs/gpu-and-heat.md). They
+build on an image from `mif/bake.py`. `dt` and the installer come from the published AnyKernel zip of Kernel Zero:
+
+```sh
+python3 kernel/mif/bake.py --fast 1812 --capped Image.lab Image.ram kallsyms.txt $LLVM
+python3 kernel/gpu/bake_gpu.py --name "3.10.61-Insomniac Kernel Zero 2" Image.ram Image.gpu kallsyms.txt $LLVM
+python3 kernel/heat/bake_heat.py Image.gpu Image.full kallsyms.txt $LLVM
+python3 kernel/gpu/bake_gpu.py --dt dt dt.gpu && python3 kernel/heat/bake_heat.py --dt dt.gpu dt.heat
+kernel/mif/pack.sh --dt dt.heat --autostart 1812 Insomniac-Kernel-Zero-G928F-Nougat.zip Image.full "Insomniac Kernel Zero 2 …" out.zip
+
+python3 kernel/mif/emu_bake.py Image.full kallsyms.txt inferno_mif.ko     # RAM
+python3 kernel/gpu/emu_gpu.py Image.full dt.heat kallsyms.txt             # GPU driver, all chip grades
+python3 kernel/heat/emu_heat.py Image.full dt.heat kallsyms.txt           # throttling
+python3 kernel/test_zip.py out.zip Insomniac-Kernel-Zero-G928F-GPU772.img # installer
+```
+
+On the phone, [`lab/gpu/gpulab.c`](../lab/gpu/README.md) finds the voltages and proves the speeds.
+
 ## Build it yourself
+
+The checksums below belong to Inferno 1.0, commit `c76b0e9`. Later sources start the RAM's heat limit at level 6 instead of 5, so they give other ones.
+
 
 You need Python 3, the Android NDK (r26d was used, only for `--fast`) and `Inferno-MIFLAB-G928F-GPU772.zip` for the installer around the kernel.
 

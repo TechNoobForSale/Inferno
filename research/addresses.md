@@ -108,9 +108,9 @@ Taken from [`kernel/mif/bake.py`](../kernel/mif/bake.py), which compares each on
 |---|---|---|---|
 | `0xffffffc00027ba38` | `cbz w21` | jump always | No check for Samsung's module signature (`lab/patch_lkmauth.py`) |
 | `0xffffffc001341830` | 1464000 | 0 | GPU rule off |
-| `0xffffffc000843bc8` | `sub w2, w26, #4` | `#5` | Heat rule from level 5 |
-| `0xffffffc000843bd0` | `cmp w2, #3` | `#2` | The same |
-| `0xffffffc000843bdc` | | +1 entry | The same, jump table |
+| `0xffffffc000843bc8` | `sub w2, w26, #4` | `#6` | Heat rule from level 6 (`#5`, `#2` and +1 entry in Inferno 1.0) |
+| `0xffffffc000843bd0` | `cmp w2, #3` | `#1` | The same |
+| `0xffffffc000843bdc` | | +2 entries | The same, jump table |
 | `0xffffffc0012c06fe`, `0xffffffc000a88078` | Insomniac Kernel Zero | Insomniac Inferno | Name |
 
 **Only with a faster step:**
@@ -137,6 +137,33 @@ Taken from [`kernel/mif/bake.py`](../kernel/mif/bake.py), which compares each on
 | `0xffffffc000844ce8` | Probe | `new_opp_disable`: no new step on other RAM |
 
 `0xffffffc001540564` is an unused word that holds the limit during sleep.
+
+## The GPU steps and gradual throttling
+
+From [`kernel/gpu/bake_gpu.py`](../kernel/gpu/bake_gpu.py) and [`kernel/heat/bake_heat.py`](../kernel/heat/bake_heat.py). What they do: [docs/gpu-and-heat.md](../docs/gpu-and-heat.md).
+
+| Address | |
+|---|---|
+| `0xffffffc00106a8c0` | GPU PLL rows (`u64` rate, then P, M, S, K as `u32`), two new ones in front |
+| `0xffffffc0013414d8` to `0xffffffc00106a9d0` | The driver's settings move to unused read-only space |
+| `0xffffffc0013414e0` | The GPU table takes their place: ten rows of 48 bytes (was `0xffffffc001341900`, eight) |
+| `0xffffffc0005376b4`, `…6c4`, `…6ec` | Three functions that point to the settings |
+| `0xffffffc00053769c` | ASV table 12: 700 MHz is level 4 now |
+| `0xffffffc00106a360`, `0xffffffc00106a4a0` | Zero's `volt_table` and `max_clock` files: ten rows, at most 1100 mV |
+| `0xffffffc001540574`, `…578`, `…57c` | Owner's highest GPU speed, the chip's, the one at the start |
+| `0xffffffc001540580` | The owner's voltage offsets, ten words |
+| `0xffffffc00020f500` | New code: start-up, cold voltage, CL-DVFS levels, speed monitor, PLL wait, `/sys/kernel/gpu` |
+| `0xffffffc00053c728`, `…af04`, `…b8c0`, `…af24`, `…b8e0`, `…afa4`, `…b964`, `0xffffffc000538b94` | Calls that lead to it |
+| `0xffffffc0005379d0`, `0xffffffc0008331bc`, `0xffffffc000536ac0` | Speed monitor's divider, end of the PLL function, sysfs files |
+| `0xffffffc00106adb0` | Data of the new sysfs files |
+| `0xffffffc000207c90` | Throttling: `heat_guard()` |
+| `0xffffffc0007b7344` to `…75dc` | Throttling: the rest, in the place of `step_wise_throttle()` |
+| `0xffffffc00152fe08`, `0xffffffc0007ba198` | Pointer to the throttling function, hook in `exynos_tmu_read()` |
+| `0xffffffc0015405a8` | Its 48 bytes of memory |
+
+`struct exynos_context` (GPU driver): table `0x60`, number of rows `0x68`, present level `0x6c`, load `0x70`, highest and lowest lock
+`0x98` and `0x9c`, clock `0x10c`, voltage `0x110`, cold extra voltage `0x114`, highest clock `0x118`, its limit `0x11c`, lowest `0x120`,
+first level with CL-DVFS `0x1a8`. `kbase_device` has the pointer to it at `0x1d50`, and `0xffffffc001700c18` points to that.
 
 ## The bad cell of the test phone
 

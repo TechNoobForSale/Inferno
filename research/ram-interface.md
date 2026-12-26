@@ -248,7 +248,8 @@ The RAM chips report no degrees, only a level from 0 to 7 (MR4). The kernel asks
 | 2 | Half | `0x1800ba` | | |
 | 3 | Normal | `0x0c005d` | | |
 | 4 | Double | `0x06002e` | 1464 MHz | |
-| 5, 6 | Four times | `0x030017` | 1464 MHz | 1552 MHz |
+| 5 | Four times | `0x030017` | 1464 MHz | 1552 MHz in 1.0, none since |
+| 6 | Four times | `0x030017` | 1464 MHz | 1552 MHz |
 | 7 | Four times, then the phone shuts down | `0x030017` | 1464 MHz | 1552 MHz |
 
 **[M]** Level 4 came at about 64 °C on the hottest sensor, level 3 at about 50 to 55 °C. A phone that had just crashed and restarted at 95 °C reported level 5, and the

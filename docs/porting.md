@@ -60,7 +60,7 @@ level 1 (`SUSPEND_LV`), and `DEVFREQ_INITIAL_FREQ` stays at 1552000.
   were never meant for 1552 MHz.
 - **GPU** (`gpu_exynos7420.c`): `GPU_PMQOS_MIF_MAX_CLOCK` from 1464000 to 0. Change 1552000 to 1792000 in the GPU table and in
   the RAM list of `exynos7420-atlas-cpufreq.c`, or nobody asks for the new speed.
-- **Heat** (`exynos7_devfreq_thermal_monitor()`): start `throttling` at level 5 instead of 4. Leave the refresh rates alone.
+- **Heat** (`exynos7_devfreq_thermal_monitor()`): start `throttling` at level 6 instead of 4 (Inferno 1.0: 5). Leave the refresh rates alone.
 
 ## 6. Start at 1552 MHz
 

@@ -235,6 +235,10 @@ The next try was to be at least 15 % over stock: 1792 MHz, 900 mV, delays +5/+3.
   score didn't change noticeably: Extreme renders at a higher resolution and the shaders are the limit.
 - **12:25** Stable in use since then. This became the release.
 
+The same afternoon the owner asked for more: 1812 MHz, two GPU steps above 852 MHz (939 and 1053 wanted, 940 and 1052 possible), the CPU's heat limit at 98 instead of 95 °C with gradual
+throttling as on the InsomniacQ63, and the RAM's heat limit at level 6. That is Insomniac Kernel Zero 2, first test build at 16:18, see
+[docs/gpu-and-heat.md](../docs/gpu-and-heat.md). It has passed the emulator only. 1812 MHz has no result from the phone yet either.
+
 ## 12. Every held speed
 
 "Clean" and "wrong" are GB of data written, read back and compared. Gain is the copy speed against 1552 MHz in the same run.
