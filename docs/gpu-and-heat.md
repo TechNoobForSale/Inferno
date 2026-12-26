@@ -28,6 +28,7 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 | 19:58 | 872 MHz, 900 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | **Froze too**, reset reason `DPON` = watchdog |
 | 20:09 | **852 MHz, 887.5 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot** | **Passed**, with a slightly higher score from the faster RAM (owner; no numbers given). First 3DMark pass at 1812 MHz RAM. 875 mV had passed before, on the old kernel |
 | 20:15 | 872 MHz, 925 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | Froze, but **much further on than at 900 mV** |
+| 20:21 | 872 MHz, 950 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | **The phone switched off completely** and came back in offline charging. Not the usual freeze and watchdog restart. Cause open: supply voltage dropping (aged battery, 3.34 V seen under load) or the RAM. 940 MHz at 975 mV needs about 14 % more GPU power by the estimate and only froze, so a fixed current limit is less likely |
 
 - 940 MHz is real, by the arithmetic. 1052 MHz has never drawn a full test yet.
 - **Sorted by speed × voltage, which is roughly the GPU's current, the results split cleanly** (852 MHz at 925 mV = 1):
@@ -120,7 +121,7 @@ What else could stop the speed, read in the source:
 | 700 | 825 | |
 | 772 | 862.5 | |
 | 852 | 925 | Passes 3DMark at 887.5 mV |
-| 872 | froze in 3DMark at 900 and 925 mV | Beta 5: 12.5 mV over 852 MHz |
+| 872 | froze in 3DMark at 900 and 925 mV, phone switched off at 950 mV | Beta 5: 12.5 mV over 852 MHz |
 | 904 | froze in 3DMark at 925 mV | 25 mV over 852 MHz |
 | 940 | clean at 925 and 950 for 30 s, froze in 3DMark at 925, 950 and 975 | 37.5 mV over 852 MHz (beta 1: 75, beta 3: 25) |
 | 972 | wrong pixels at 950 and 975 | Taken out. Beta 3: 50 mV over 852 MHz |
