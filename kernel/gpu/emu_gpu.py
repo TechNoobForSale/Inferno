@@ -224,6 +224,7 @@ for mhz in ALL:
         if ok and uv % 25000 == 0: p.go(mhz); p.state(mhz); p.go(266)
     assert p.write(VOLT_FILE, '%d %d\n' % (mhz, d)) > 0
 assert p.show(VOLT_FILE, k.r64(VOLT_FILE + 16)) == lines
+assert not any(k.u.mem_read(STATE + 312 + 4 * ROWS, 0x78 - 4 * ROWS)), 'volt_table writes behind its rows'      # kernel/heat keeps its values there
 p.loose = False
 show('volt_table takes 150 mV less to 100 mV more, at most %d mV, and each speed gets its own' % (MAX_UV // 1000))
 for ref in ALL: assert p.write(VOLT_FILE, '%d %d' % (ref, p.default(ref) - 6250 * (1 + ALL.index(ref)))) > 0

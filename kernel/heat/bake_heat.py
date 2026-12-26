@@ -53,7 +53,10 @@ for l in open(kallsyms):
 PAD, PAD_END = 0xffffffc000207c90, 0xffffffc000208000                # unused, behind Zero's code
 GOV, GOV_END = sym['thermal_zone_trip_update'], sym['thermal_gov_step_wise_register']
 STEP_WISE_SHA = 'b2213bdb5a94f65f5673a65ffedcd5d3afd967f50119a9b66103193800301386'
-HEAT = 0xffffffc0015405a8                                            # unused data, behind Zero's and the GPU steps' values
+HEAT, HEAT_END = 0xffffffc0015405c8, 0xffffffc0015405f8               # unused data, behind Zero's and the GPU steps' values
+VT = 0xffffffc00106a360                                              # volt_table: where the owner's GPU voltages are, how many
+uv, rows = struct.unpack_from('<Q', I, VT + 48 - BASE)[0], struct.unpack_from('<I', I, VT + 64 - BASE)[0]
+assert rows in range(8, 19) and uv + 4 * rows <= HEAT and not any(I[HEAT - BASE:HEAT_END - BASE]), 'the memory for heat.c is in use'
 ext = {n: sym[n] for n in ('mutex_lock', 'mutex_unlock', 'cpufreq_quick_get_max', 'cpufreq_cooling_get_level', 'gpu_dvfs_clock_lock', 'exynos_gpu_call_notifier')}
 ext.update(heat=HEAT, jiffies=0xffffffc0012ba100, pkbdev=0xffffffc001700c18, gpu_cap=0xffffffc001540448 + 300)
 

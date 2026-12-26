@@ -34,8 +34,8 @@ python3 kernel/heat/emu_heat.py Image.full dt.heat kallsyms.txt           # thro
 python3 kernel/test_zip.py out.zip Insomniac-Kernel-Zero-G928F-GPU772.img # installer
 ```
 
-Beta 2 (26 December) calls itself `3.10.61-Insomniac Zero 2 beta 2`: `Image.full` 2d8c7c82…ef15, zip ab1a1974…4c11. The RAM image and `dt.heat`
-are those of beta 1. Give every build its own name, or hKtweaks shows voltages it saved for another step list.
+Beta 3 (26 December) calls itself `3.10.61-Insomniac Zero 2 beta 3`: `Image.full` 091e01fe…4224, zip 7e9a218b…180e. The RAM image and `dt.heat`
+are those of beta 1. Beta 2 had a memory overlap, see [docs/gpu-and-heat.md](../docs/gpu-and-heat.md). Give every build its own name, or hKtweaks shows voltages it saved for another step list.
 
 On the phone, [`lab/gpu/gpulab.c`](../lab/gpu/README.md) finds the voltages and proves the speeds.
 

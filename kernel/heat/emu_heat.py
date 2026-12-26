@@ -157,6 +157,8 @@ CASES = [('all cores, cool phone', 1, 0, {}),
 if not NEW: CASES = [c for c in CASES if 'gpu_own' not in c[3]]
 def case(c):
     r = run(c[0], *c[1:3], 60, **c[3])
+    uv, n = k.r64(0xffffffc00106a360 + 48), k.r32(0xffffffc00106a360 + 64)
+    assert not any(k.u.mem_read(uv, 4 * n)), 'writes into the GPU voltages'
     if NEW:
         assert r[0] < 101 and r[1] < 99 and not r[6], c[0]
         assert c[0] != 'half load' or not r[5]

@@ -58,6 +58,7 @@ extern struct {
 	int gpu_lock;			/* MHz, 0 = none, -1 = Samsung's stop was on */
 	int base[2];			/* where the owner's own maximum is in the speed table */
 } heat;
+_Static_assert(sizeof(heat) == 48, "bake_heat.py keeps 48 bytes for it");
 extern volatile unsigned long jiffies;
 extern int gpu_cap;			/* the owner's maximum, Zero's max_clock file */
 extern char *pkbdev;

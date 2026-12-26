@@ -18,15 +18,33 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 | 18:55 | 1052 MHz, 975 mV | The GPU hung at once |
 | 18:56 | **940 MHz, 925 mV** | **Clean for 30 s, 1008 pictures, arithmetic +21.0 %**, 76 °C. The same voltage as 852 MHz |
 | 18:57 | 1052 MHz, 975 mV again | The whole phone froze |
+| 19:14 | 972 MHz, 950 mV | 9 wrong pixels after 6 s, off by one, 62 °C |
+| 19:14 | 972 MHz, 975 mV | 319 wrong pixels at once, off by one, 47 °C |
 
 - 940 MHz is real, by the arithmetic. 1052 MHz has never drawn a full test yet.
-- 940 needs no more than 852 gets, and 75 mV more don't help 1052 at all. So there is a wall in between. It may be the PLL,
-  which Samsung's later code limits to 1000 MHz, and then no voltage helps **[?]**. 972 and 1004 are there to find it.
+- **Sorted by speed × voltage, which is roughly the GPU's current, the results split cleanly** (852 MHz at 925 mV = 1):
+
+  | Run | Current | Result |
+  |---|---:|---|
+  | 852, 925 mV | 1.00 | clean |
+  | 940, 925 mV | 1.10 | clean |
+  | 940, 950 mV | 1.13 | clean |
+  | 972, 950 mV | 1.17 | 9 pixels after 6 s |
+  | 940, 1000 mV | 1.19 | 1 pixel after 1 s |
+  | 972, 975 mV | 1.20 | 319 pixels at once |
+  | 1052, 950 to 1000 mV | 1.27 to 1.34 | hangs, freezes |
+
+  So the limit looks like current, not speed: the supply sags or limits, and more voltage takes more current **[?]**. Leakage is left
+  out. The test for it: 972 MHz at 912.5 mV (1.13) should be clean, unless the speed really needs more voltage.
+- The other suspect for 1052 is the PLL, which Samsung's later code limits to 1000 MHz.
 - **More voltage may be worse.** 940 failed at 1000 mV and was clean at 950. The owner suspected that and was right to try lower.
   The first `find` started at 1000 mV and gave up there, assuming that less voltage can only be worse. One failure is not a
   proof either: `gpulab map` counts errors at each voltage to tell a rare slip from a real upper limit.
 - In the clean 940 run the kernel once reported 772 MHz. Not explained yet. `map` counts how often that happens.
 - The battery went down to 3.34 V under this load.
+- **Beta 2 had a bug, don't use it.** The voltage offsets of 12 steps reached into the memory of `kernel/heat/heat.c`, 40 bytes behind the start.
+  `volt_table` showed 712.867, 711.066 and 705.011 mV for 350 MHz: the kernel's clock counter, taken off 700 mV. Beta 3 moved the
+  heat guard's values, `bake_heat.py` refuses an overlap and both emulator tests look for one.
 - RAM: the owner takes 1812 MHz as the ceiling of this phone, since 1856 froze under a heavy 3D load.
 - DevInfo Overlay shows the GPU's speed and load on this kernel (18:50).
 
@@ -58,7 +76,7 @@ What else could stop the speed, read in the source:
 | 772 | 862.5 | |
 | 852 | 925 | |
 | 940 | clean at 925 and 950 for 30 s | Kernel's default: 25 mV over 852 MHz (beta 1: 75) |
-| 972 | not tested yet | 50 mV over 852 MHz |
+| 972 | wrong pixels at 950 and 975 | 50 mV over 852 MHz. Too much, by the results above |
 | 1004 | not tested yet | 75 mV over 852 MHz |
 | 1052 | hangs up to 1000 | 175 mV over 852 MHz |
 
