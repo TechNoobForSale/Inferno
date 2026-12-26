@@ -4,7 +4,7 @@
  * same unused padding as the RAM code (kernel/mif/cave.S), behind it. bake_gpu.py
  * links it, defines the symbols and points the calls listed there to it.
  *
- * Levels: 0 and 1 are new, 2 is 852 MHz, which was level 0 before.
+ * Levels: the first NEW ones are new, then comes 852 MHz, which was level 0 before.
  */
 #define PF_TABLE	0x60	/* struct exynos_context */
 #define PF_CUR_CLOCK	0x10c
@@ -17,9 +17,9 @@
 
 	.text
 /*
- * Runs once, after the driver has filled in the voltages of this chip. The two new
+ * Runs once, after the driver has filled in the voltages of this chip. The new
  * speeds aren't in Samsung's voltage table: get_match_volt() gives them the highest
- * voltage of the domain, so both get their own one here. 852 MHz and everything
+ * voltage of the domain, so each gets its own one here. 852 MHz and everything
  * above it only for chips whose table has a sane 852 MHz voltage, as before.
  */
 	.globl	new_gpu_configure
@@ -40,8 +40,8 @@ new_gpu_configure:
 	cmp	w1, #4
 	b.hi	2f
 1:	ldr	x9, [x19, #PF_TABLE]
-	ldr	w10, [x9, #2 * ROW + 4]
-	ldr	w11, [x9, #3 * ROW + 4]
+	ldr	w10, [x9, #NEW * ROW + 4]
+	ldr	w11, [x9, #(NEW + 1) * ROW + 4]
 	cmp	w10, w11
 	b.lo	2f
 	ldr	w11, =831250
@@ -50,16 +50,16 @@ new_gpu_configure:
 	ldr	w11, =SAMSUNG_UV
 	cmp	w10, w11
 	b.hi	2f
-	ldr	w12, =ADD1
-	add	w12, w10, w12
-	cmp	w12, w11
-	csel	w12, w12, w11, ls
-	str	w12, [x9, #1 * ROW + 4]
-	ldr	w12, =ADD0
+	adr	x13, adds
+	mov	w14, #NEW
+0:	ldr	w12, [x13], #4
 	add	w12, w10, w12
 	cmp	w12, w11
 	csel	w12, w12, w11, ls
 	str	w12, [x9, #4]
+	add	x9, x9, #ROW
+	subs	w14, w14, #1
+	b.ne	0b
 	b	3f
 2:	mov	w8, #772
 3:	str	w8, [x19, #PF_MAX_CLOCK]
@@ -92,7 +92,7 @@ new_gpu_margin:
  */
 	.globl	new_gpu_cl_stop
 new_gpu_cl_stop:				/* w0 = domain, w1 = level */
-	subs	w1, w1, #2
+	subs	w1, w1, #NEW
 	csel	w1, wzr, w1, lt
 	b	exynos7420_cl_dvfs_stop
 
@@ -107,7 +107,7 @@ new_gpu_cl_start:				/* w0 = domain, x19 = exynos_context */
 /* divider of the speed monitor's clock: x1 = table for 852 to 266 MHz, w25 = level. Result in x1 */
 	.globl	new_gpu_hpm
 new_gpu_hpm:
-	subs	w16, w25, #2
+	subs	w16, w25, #NEW
 	b.lt	5f
 	ldrsw	x1, [x1, w16, uxtw #2]
 	ret
@@ -131,13 +131,10 @@ new_pll_wait:
 	sub	x4, x4, x3
 	cmp	x4, x5
 	b.lo	6b
-	ldr	w6, =RATE1
+	ldr	w6, =852000000
 	cmp	x20, x6
-	b.eq	7f
-	ldr	w6, =RATE0
-	cmp	x20, x6
-	b.ne	6b
-7:	mov	x20, xzr			/* once */
+	b.ls	6b
+	mov	x20, xzr			/* once */
 	ldr	w6, =0x7c00c0f8			/* all but P, M, S and enable */
 	and	w1, w1, w6
 	ldr	w6, =(193 << 16 | 6 << 8)
@@ -149,6 +146,7 @@ new_pll_wait:
 	str	w1, [x0]
 	b	6b
 8:	b	pll_wait_done
+adds:	.word	ADDS			/* uV over 852 MHz, highest speed first */
 	.ltorg
 	.globl	cave_end
 cave_end:

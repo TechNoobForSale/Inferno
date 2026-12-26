@@ -1,7 +1,6 @@
 /*
  * Runs gpulab on a PC (Mesa's software GPU) with a pretend phone: 940 MHz needs 906.25 mV,
- * 1052 MHz 1031.25 mV. Below that one pixel comes out wrong, far below the pretend GPU
- * hangs. Then checks what the tool found and that every setting is back.
+ * 972 943.75, 1004 968.75 and 1052 MHz 1031.25 mV. Below that one pixel comes out wrong. Then checks what the tool found and that every setting is back.
  *
  * SPDX-License-Identifier: GPL-2.0
  */
@@ -24,10 +23,11 @@ static double fake_rate(double r);
 #include "gpulab.c"
 #undef main
 
-static int fmhz[] = { 1052, 940, 852, 772, 700, 600, 544, 420, 350, 266 };
-static int fuv[] = { 1000000, 1000000, 925000, 862500, 825000, 781250, 750000, 700000, 700000, 700000 };
+#define NROWS 12
+static int fmhz[] = { 1052, 1004, 972, 940, 852, 772, 700, 600, 544, 420, 350, 266 };
+static int fuv[] = { 1000000, 1000000, 975000, 950000, 925000, 862500, 825000, 781250, 750000, 700000, 700000, 700000 };
 static long fcap = 772, fmin_, fmax_, framx = 1812000, fake_slow = 1;
-static int need[] = { 1031250, 906250 }, crash_at;
+static int need[] = { 1031250, 968750, 943750, 906250 }, crash_at;
 
 static int fclock(void)
 {
@@ -35,7 +35,7 @@ static int fclock(void)
 	if (fmax_ > 0 && c > fmax_) c = fmax_;
 	return c > fcap ? fcap : c;
 }
-static int frow(int m) { for (int i = 0; i < 10; i++) if (fmhz[i] == m) return i; return -1; }
+static int frow(int m) { for (int i = 0; i < NROWS; i++) if (fmhz[i] == m) return i; return -1; }
 static int put(const char *path, const char *s)
 {
 	const char *f = strrchr(path, '/') + 1;
@@ -66,14 +66,14 @@ static long get_num(const char *path)
 static FILE *fake_volts(void)
 {
 	FILE *f = tmpfile();
-	for (int i = 0; i < 10; i++) fprintf(f, "%d %d\n", fmhz[i], fuv[i]);
+	for (int i = 0; i < NROWS; i++) fprintf(f, "%d %d\n", fmhz[i], fuv[i]);
 	rewind(f);
 	return f;
 }
 static void fake_error(int i)
 {
-	int c = fclock(), k = c == 1052 ? 0 : c == 940 ? 1 : -1;
-	if (getenv("TOOMUCH") && k == 1 && fuv[k] >= atoi(getenv("TOOMUCH")))	/* too much voltage */
+	int c = fclock(), k = c > 852 ? frow(c) : -1;
+	if (getenv("TOOMUCH") && c == 940 && fuv[k] >= atoi(getenv("TOOMUCH")))	/* too much voltage */
 		goto wrong;
 	if (k < 0 || fuv[k] >= need[k] || !(i & 1) || (getenv("RARE") && rand() % 9))
 		return;
@@ -94,7 +94,7 @@ int main(int n, char **a)
 {
 	if (getenv("CRASH")) crash_at = atoi(getenv("CRASH"));
 	if (getenv("LIE")) fake_slow = 0;
-	int before[10], r;
+	int before[NROWS], r;
 	memcpy(before, fuv, sizeof before);
 	r = gpulab_main(n, a);
 	if (memcmp(before, fuv, sizeof before) || fcap != 772 || fmin_ || fmax_ || framx != 1812000) {

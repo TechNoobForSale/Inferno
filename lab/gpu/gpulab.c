@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: GPL-2.0
  *
  *   gpulab                       speeds, voltages and temperatures now, changes nothing
- *   gpulab find [MHZ [mV]]       lowest clean voltage of 940 and then of 1052 MHz, or of one
+ *   gpulab find [MHZ [mV]]       a clean voltage for every speed above 852 MHz, or for one
  *                                speed. Never above 1000 mV, or above mV if it is given
  *   gpulab try MHZ [mV] [S]      one speed at one voltage, 20 seconds
  *   gpulab map MHZ [FROM [TO]]   counts wrong pictures at each voltage, with a steady load, with
@@ -731,8 +731,8 @@ static int prepare(int hold_ram)
 	char b[24];
 	int i = row(BASE);
 
-	if (i < 0 || row(940) < 0) {
-		say("This kernel has no 940 MHz step.\n");
+	if (i < 0 || mhz_of[0] <= 852) {
+		say("This kernel has no GPU step above 852 MHz.\n");
 		return -1;
 	}
 	old_cap = gpu_get("max_clock");
@@ -770,7 +770,7 @@ static int prepare(int hold_ram)
 /* a fair first guess */
 static int first_uv(int mhz)
 {
-	return uv_of[row(852)] + (mhz > 940 ? 75000 : mhz > 852 ? 25000 : 0);
+	return uv_of[row(852)] + (mhz > 972 ? 75000 : mhz > 940 ? 50000 : mhz > 852 ? 25000 : 0);
 }
 
 /* a voltage that failed before isn't tried again */
@@ -989,19 +989,15 @@ int main(int n, char **a)
 	srand(time(NULL));
 	info();
 	if (!strcmp(cmd, "find") && (!mhz || row(mhz) >= 0)) {
-		int got[2] = { 0 };
 		if (!prepare(1)) {
-			if (mhz) {
-				got[0] = find(mhz, uv ? uv : KERNEL);
-			} else if ((got[0] = find(940, KERNEL))) {
-				got[1] = find(1052, KERNEL);
-			}
-			for (int i = 0; i < (mhz ? 1 : 2); i++) {
-				int m = mhz ? mhz : i ? 1052 : 940;
-				if (got[i])
-					say("RESULT %d MHz: %.6g mV\n", m, got[i] / 1000.);
-				else if (i == 0 || got[0])
-					say("RESULT %d MHz: not clean up to %g mV\n", m, (uv ? uv : KERNEL) / 1000.);
+			int from = mhz ? row(mhz) : row(852) - 1, to = mhz ? from : 0, got[16] = { 0 }, i;
+			for (i = from; i >= to && (got[i] = find(mhz_of[i], uv ? uv : KERNEL)); i--)
+				;			/* slowest first, up to the first that fails */
+			for (int k = from; k >= to && k >= i; k--) {
+				if (got[k])
+					say("RESULT %d MHz: %.6g mV\n", mhz_of[k], got[k] / 1000.);
+				else
+					say("RESULT %d MHz: not clean up to %g mV\n", mhz_of[k], (uv ? uv : KERNEL) / 1000.);
 			}
 		}
 	} else if ((!strcmp(cmd, "try") || !strcmp(cmd, "long")) && row(mhz) >= 0) {

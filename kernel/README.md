@@ -18,7 +18,7 @@ into Inferno. There are two ways to build it:
 
 ## Insomniac Kernel Zero 2
 
-`gpu/` adds 940 and 1052 MHz for the GPU and `heat/` gradual throttling, see [docs/gpu-and-heat.md](../docs/gpu-and-heat.md). They
+`gpu/` adds 940, 972, 1004 and 1052 MHz for the GPU and `heat/` gradual throttling, see [docs/gpu-and-heat.md](../docs/gpu-and-heat.md). They
 build on an image from `mif/bake.py`. `dt` and the installer come from the published AnyKernel zip of Kernel Zero:
 
 ```sh
@@ -33,6 +33,9 @@ python3 kernel/gpu/emu_gpu.py Image.full dt.heat kallsyms.txt             # GPU 
 python3 kernel/heat/emu_heat.py Image.full dt.heat kallsyms.txt           # throttling
 python3 kernel/test_zip.py out.zip Insomniac-Kernel-Zero-G928F-GPU772.img # installer
 ```
+
+Beta 2 (26 December) calls itself `3.10.61-Insomniac Zero 2 beta 2`: `Image.full` 2d8c7c82…ef15, zip ab1a1974…4c11. The RAM image and `dt.heat`
+are those of beta 1. Give every build its own name, or hKtweaks shows voltages it saved for another step list.
 
 On the phone, [`lab/gpu/gpulab.c`](../lab/gpu/README.md) finds the voltages and proves the speeds.
 

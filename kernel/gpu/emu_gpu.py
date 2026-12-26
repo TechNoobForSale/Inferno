@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Runs the GPU driver of the finished kernel image against a model of the PLL and the supply.
 
-usage: emu_gpu.py Image dt kallsyms.txt        (needs unicorn)
+usage: emu_gpu.py Image dt kallsyms.txt [UV,UV,...]        (needs unicorn)
+
+UV: the microvolts over 852 MHz that bake_gpu.py got with --add.
 
 The driver's start-up, speed changes, governor, owner's files and the new code run as they
 are. Only the calls out of the driver (clock framework, regulator, memory, ...) are answered
@@ -16,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + '/..')
 import dt, emu
 
 image, tree, kallsyms = sys.argv[1:4]
+ADD = [int(x) for x in (sys.argv[4] if len(sys.argv) > 4 else '175000,75000,50000,25000').split(',')]; ROWS = 8 + len(ADD)
 node, = [x for x in dt.props(open(tree, 'rb').read()).values() if x.get('regulator-name', (0, b''))[1] == b'vdd_g3d\0']
 MAX_UV, MIN_UV = (struct.unpack('>I', node['regulator-%s-microvolt' % x][1])[0] for x in ('max', 'min'))
 PLL_ROWS, TAB, STATE = 0xffffffc00106a8c0, 0xffffffc0013414e0, 0xffffffc001540448
@@ -126,7 +129,7 @@ class Phone:
             need = self.want(int(self.speed())); assert self.uv >= need, '%s: %d MHz with %d uV instead of %d' % (what, self.speed(), self.uv, need)
 
     # ---- what the driver should do --------------------------------------------
-    def rows(self): return [struct.unpack('<6IQ4I', self.k.u.mem_read(TAB + 48 * i, 48)) for i in range(10)]
+    def rows(self): return [struct.unpack('<6IQ4I', self.k.u.mem_read(TAB + 48 * i, 48)) for i in range(ROWS)]
     def default(self, mhz): return next(r[1] for r in self.rows() if r[0] == mhz)
     def want(self, mhz):
         i = next(i for i, r in enumerate(self.rows()) if r[0] == mhz)
@@ -159,6 +162,7 @@ class Phone:
 def show(*a): print(*a, flush=True)
 
 k0 = emu.Kernel(image, kallsyms)
+NEW = [k0.r32(TAB + 48 * i) for i in range(ROWS - 8)]; TOP, MID = NEW[0], NEW[-1]
 def asv(version, group):
     a = ASV_TABLES[version]; r = []
     for i in range(8):
@@ -172,27 +176,27 @@ for version in ASV_TABLES:
         t = asv(version, group)
         if [m for m, _ in t] != [852, 772, 700, 600, 544, 420, 350, 266] or not all(v for _, v in t): continue
         p = Phone(version, t); rows = p.rows(); v = {r[0]: r[1] for r in rows}
-        assert [r[0] for r in rows] == [1052, 940, 852, 772, 700, 600, 544, 420, 350, 266]
+        assert [r[0] for r in rows] == [*NEW, 852, 772, 700, 600, 544, 420, 350, 266]
         assert all(v[m] == uv for m, uv in t), (version, group)
         hw, cap = p.k.r32(HW), p.k.r32(CAP)
         assert hw == p.ctx32(0x118) == p.ctx32(0x11c) and cap == min(hw, p.k.r32(START)) <= 772, (version, group, hw, cap)
-        if hw == 1052: assert v[940] == min(v[852] + 75000, 1000000) and v[1052] == min(v[852] + 175000, 1000000) and v[852] <= v[940] <= v[1052] and 831250 <= v[852]
-        seen.setdefault((version, hw), []).append((group, v[852], v[940], v[1052]))
+        if hw == TOP: assert [v[m] for m in NEW] == [min(v[852] + a, 1000000) for a in ADD] and v[852] <= v[MID] <= v[TOP] and 831250 <= v[852]
+        seen.setdefault((version, hw), []).append((group, v[852], *(v[m] for m in NEW[::-1])))
         # a speed above the chip's limit must not get through
-        p.k.w32(CAP, 1052); p.go(1052); assert p.speed() <= hw; p.go(700); p.state(700)
-for (ver, hw), g in seen.items(): show('voltage table %2d: up to %4d MHz, groups %s' % (ver, hw, ' '.join('%d:%g/%g/%g' % (a, b / 1000, c / 1000, d / 1000) for a, b, c, d in g) if hw > 852 else '%d-%d' % (g[0][0], g[-1][0])))
+        p.k.w32(CAP, TOP); p.go(TOP); assert p.speed() <= hw; p.go(700); p.state(700)
+for (ver, hw), g in seen.items(): show('voltage table %2d: up to %4d MHz, groups %s' % (ver, hw, ' '.join('%d:%s' % (a, '/'.join('%g' % (x / 1000) for x in b)) for a, *b in g) if hw > 852 else '%d-%d' % (g[0][0], g[-1][0])))
 
 # ---- 2. all ways between two speeds, on the user's chip -----------------------
 USER = [(852, 925000), (772, 862500), (700, 825000), (600, 781250), (544, 750000), (420, 700000), (350, 700000), (266, 700000)]
 p = Phone(7, USER); k = p.k; ALL = [r[0] for r in p.rows()]
-assert p.ctx32(0x68) == 10 and p.folder == 'gpu' and [f[0] for f in p.files] == ['gpu_busy', 'gpu_clock']
-p.go(1052); p.state(772)                                             # still capped as after a start
-assert p.write(CAP_FILE, '1052\n') == 5 and p.show(CAP_FILE, k.r64(CAP_FILE + 16)) == '1052\n'
-assert p.write(CAP_FILE, '1053') == p.write(CAP_FILE, '939') == p.write(CAP_FILE, '') == -22
+assert p.ctx32(0x68) == ROWS and p.folder == 'gpu' and [f[0] for f in p.files] == ['gpu_busy', 'gpu_clock']
+p.go(TOP); p.state(772)                                             # still capped as after a start
+assert p.write(CAP_FILE, '%d\n' % TOP) == 5 and p.show(CAP_FILE, k.r64(CAP_FILE + 16)) == '%d\n' % TOP
+assert p.write(CAP_FILE, str(TOP + 1)) == p.write(CAP_FILE, str(MID - 1)) == p.write(CAP_FILE, '') == -22
 for a in ALL:
     for b in ALL:
         for pending in (False, True): p.go(a); p.state(a); p.go(b, pending); p.state(b)
-show('all %d ways between the ten speeds: clock, voltage and level right' % (2 * len(ALL) ** 2))
+show('all %d ways between the %d speeds: clock, voltage and level right' % (2 * len(ALL) ** 2, ROWS))
 for mhz in ALL:
     p.go(mhz); busy, clock = (p.show(a, f) for _, a, f in p.files)
     k.w32(p.ctx + 0x70, 7); assert clock == '%d\n' % mhz and p.show(p.files[0][1], p.files[0][2]) == '  7%\n'
@@ -227,16 +231,16 @@ for _ in range(300): m = random.Random(_).choice(ALL); p.go(m, _ & 1); p.state(m
 for ref in ALL: p.write(VOLT_FILE, '%d %d' % (ref, p.default(ref)))
 
 # ---- 5. a PLL that can't do a speed ----------------------------------------------
-for bad in ((1052,), (940,), (1052, 940)):
+for bad in (*((m,) for m in NEW), NEW):
     p.never = set(bad); p.loose = True
     for frm in (266, 772, 852):
         for m in bad:
             p.go(frm); t = p.ticks; p.go(m); assert p.speed() == p.ctx32(0x10c) == 772 and p.rows()[p.level()][0] == 772 and 0.9 < (p.ticks - t) / 24000 < 2, (p.speed(), (p.ticks - t) / 24000)
             assert p.uv >= p.want(772); p.go(700); p.go(852); p.state(852)
     p.never = set(); p.loose = False
-for us in (5, 100, 900): p.lock_us = us; p.go(1052); p.state(1052); p.go(772); p.state(772)
+for us in (5, 100, 900): p.lock_us = us; p.go(TOP); p.state(TOP); p.go(772); p.state(772)
 p.lock_us = 30
-show('a PLL that never reaches 1052 or 940: 772 MHz after 1 ms, reported as 772')
+show('a PLL that never reaches the new speeds: 772 MHz after 1 ms, reported as 772')
 
 # ---- 6. the governor ----------------------------------------------------------------
 def run(util, n):
@@ -247,18 +251,18 @@ def run(util, n):
     return seen
 k.hook('gpu_dvfs_calculate_env_data', lambda *_: 0); k.hook('gpu_dvfs_calculate_env_data_ppmu', lambda *_: 0)
 p.go(266); up = run(100, 40); top = [m for i, m in enumerate(up) if i == 0 or m != up[i - 1]]
-show('full load climbs: ' + ' '.join(map(str, top))); assert top[-1] == 1052
+show('full load climbs: ' + ' '.join(map(str, top))); assert top[-1] == TOP
 down = run(0, 60); show('idle falls to %d MHz' % down[-1]); assert down[-1] == 266
-for cap in (940, 852, 772):
+for cap in (*NEW[1:], 852, 772):
     assert p.write(CAP_FILE, str(cap)) > 0; assert max(run(100, 40)) == cap; run(0, 60)
-p.write(CAP_FILE, '1052')
+p.write(CAP_FILE, str(TOP))
 mif = {r[0]: r[7] for r in p.rows()}; show('RAM asked for: ' + ', '.join('%d MHz %g' % (m, v / 1000) for m, v in mif.items()))
-assert mif[1052] == mif[940] == mif[852]
+assert all(mif[m] == mif[852] for m in NEW)
 
 # ---- 7. limits by heat and others ----------------------------------------------------
 for lim in ALL[1:]:
-    p.go(1052); k.call('gpu_dvfs_clock_lock', 0, 0, lim); assert p.speed() == lim and p.ctx32(0x98) == lim; p.go(1052); assert p.speed() == lim
-    k.call('gpu_dvfs_clock_lock', 2, 0, 0); p.go(1052); p.state(1052)
+    p.go(TOP); k.call('gpu_dvfs_clock_lock', 0, 0, lim); assert p.speed() == lim and p.ctx32(0x98) == lim; p.go(TOP); assert p.speed() == lim
+    k.call('gpu_dvfs_clock_lock', 2, 0, 0); p.go(TOP); p.state(TOP)
 show('limits: a cap takes the speed down at once, and gives it back')
 def lock(which, text): b = p.page(); k.u.mem_write(b, text.encode() + b'\0'); return k.call('set_%s_lock_dvfs' % which, 0, 0, b, len(text))
 for mhz in ALL + ALL[::-1]:                                          # the way lab/gpu/gpulab.c holds one speed
@@ -267,5 +271,5 @@ for mhz in ALL + ALL[::-1]:                                          # the way l
     for util in (0, 100, 0, 100): run(util, 4); p.state(mhz)
 lock('min', '0'); lock('max', '0'); assert p.write(CAP_FILE, '772') == 3; run(100, 20); p.state(772)
 show('min and max lock hold each speed')
-assert k.call('gpu_get_max_freq') == 1052000 and k.call('gpu_get_min_freq') == 266000
+assert k.call('gpu_get_max_freq') == TOP * 1000 and k.call('gpu_get_min_freq') == 266000
 show('ALL PASSED')

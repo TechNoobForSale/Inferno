@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
-"""Adds two GPU steps above 852 MHz to the GPU772 kernel image, and /sys/kernel/gpu for
+"""Adds GPU steps above 852 MHz to the GPU772 kernel image, and /sys/kernel/gpu for
 monitoring apps (gpu_files.c).
 
-usage: bake_gpu.py [--mhz 1052 940] [--add UV UV] [--name TEXT] Image Image.out kallsyms.txt LLVM_BIN_DIR
+usage: bake_gpu.py [--mhz 1052,1004,972,940] [--add UV,UV,UV,UV] [--name TEXT] Image Image.out kallsyms.txt LLVM_BIN_DIR
        bake_gpu.py --dt dt dt.out
 
 Image is GPU772 itself or one that kernel/mif/bake.py made from it. The phone still
 starts with 772 MHz as the highest speed, until the owner picks more in a kernel app
 (or writes it to /sys/devices/14ac0000.mali/max_clock).
 
---mhz   the two speeds, highest first. The PLL runs from 24 MHz: speed = 24 * M / 6, so
+--mhz   the new speeds, highest first, at most six. The PLL runs from 24 MHz: speed = 24 * M / 6, so
         steps of 4 MHz.
 --add   microvolts on top of the chip's own 852 MHz voltage, for each of them. The kernel
         never goes above Samsung's limit of 1000 mV by itself. By hand (volt_table),
@@ -27,8 +27,8 @@ MAX_UV = 1100000
 
 ap = argparse.ArgumentParser(usage=__doc__)
 ap.add_argument('--dt', action='store_true')
-ap.add_argument('--mhz', type=int, nargs=2, default=[1052, 940])
-ap.add_argument('--add', type=int, nargs=2, default=[175000, 75000])
+ap.add_argument('--mhz', type=lambda t: [int(x) for x in t.split(',')], default=[1052, 1004, 972, 940])
+ap.add_argument('--add', type=lambda t: [int(x) for x in t.split(',')], default=[175000, 75000, 50000, 25000])
 ap.add_argument('--name')
 ap.add_argument('files', nargs='+')
 arg = ap.parse_args()
@@ -47,8 +47,9 @@ if arg.dt:
 if len(arg.files) != 4: ap.error('wrong number of files')
 src, out, kallsyms, llvm = arg.files
 MHZ, ADD = arg.mhz, arg.add
-assert 1200 >= MHZ[0] > MHZ[1] > 852 and all(m % 4 == 0 for m in MHZ), 'steps of 4 MHz above 852'
-assert all(a % 6250 == 0 and 0 <= a <= 175000 for a in ADD) and ADD[0] >= ADD[1]
+NEW = len(MHZ); ROWS = 8 + NEW
+assert 1 <= NEW <= 6 and 1200 >= MHZ[0] and MHZ[-1] > 852 and MHZ == sorted(set(MHZ), reverse=True) and all(m % 4 == 0 for m in MHZ), 'steps of 4 MHz above 852, highest first'
+assert len(ADD) == NEW and all(a % 6250 == 0 and 0 <= a <= 175000 for a in ADD) and ADD == sorted(ADD, reverse=True), 'one voltage for each speed'
 I = bytearray(open(src, 'rb').read()); orig = bytes(I); done = []
 
 def put(va, old, new, what):
@@ -71,16 +72,16 @@ PLL = 0xffffffc00106a8c0                                             # read-only
 rows = get(PLL, 8 * 24)
 assert struct.unpack_from('<Q4I', rows) == (852000000, 6, 213, 0, 0) and struct.unpack_from('<Q4I', rows, 24) == (772000000, 6, 193, 0, 0)
 new = b''.join(struct.pack('<Q4I', m * 1000000, 6, m // 4, 0, 0) for m in MHZ) + rows + bytes(24)
-put(PLL, rows + bytes(72), new, 'GPU PLL rows')
+put(PLL, rows + bytes(24 * NEW + 24), new, 'GPU PLL rows')
 
 # ---- the driver's settings move to read-only space, the longer table takes their place --------
-ATTR, ATTR2, N = 0xffffffc0013414d8, PLL + 0x110, 58
+ATTR, ATTR2, N = 0xffffffc0013414d8, PLL + (24 * (ROWS + 1) + 15 & ~15), 58
 OLD, TAB = 0xffffffc001341900, 0xffffffc0013414e0
 attr = [struct.unpack_from('<IIQ', get(ATTR, 16 * N), 16 * i) for i in range(N)]
 want = {0: 852, 1: 852, 2: 266, 10: OLD, 11: OLD, 12: OLD, 13: OLD, 14: 8, 15: 8, 16: 8, 17: 8}
 assert all(attr[i][0] == i and attr[i][2] == v for i, v in want.items()) and attr[57][0] == 59
 assert [x[0] for x in attr] == sorted({x[0] for x in attr} , key=[x[0] for x in attr].index)
-val = {0: MHZ[0], 1: MHZ[0], 10: TAB, 11: TAB, 12: TAB, 13: TAB, 14: 10, 15: 10, 16: 10, 17: 10}
+val = {0: MHZ[0], 1: MHZ[0], 10: TAB, 11: TAB, 12: TAB, 13: TAB, 14: ROWS, 15: ROWS, 16: ROWS, 17: ROWS}
 moved = b''.join(struct.pack('<IIQ', i, z, val.get(i, v)) for i, z, v in attr)
 put(ATTR2, bytes(len(moved) + 64), moved + bytes(64), 'settings')     # the lookup reads 61 entries, the last ones stay empty
 assert ATTR2 + 16 * 62 <= 0xffffffc00106b000
@@ -96,18 +97,18 @@ top = b''
 for i, m in enumerate(MHZ):
     row[0], row[1], row[4] = m, 0, 99 if i else 100
     top += struct.pack('<6IQ4I', *row)
-assert TAB + 480 <= ATTR + 16 * N
-put(TAB, get(TAB, 480), top + bytes(tab), 'GPU table')
-u32(0xffffffc00053769c, 0xb9406000, 0xb940c000, 'voltage table 12: 700 MHz is level 4 now')
+assert TAB + 48 * ROWS <= ATTR + 16 * N
+put(TAB, get(TAB, 48 * ROWS), top + bytes(tab), 'GPU table')
+u32(0xffffffc00053769c, 0xb9406000, 0xb9400000 | 12 * (NEW + 2) << 10, 'voltage table 12: 700 MHz is further down now')
 
 # ---- volt_table and max_clock (Zero's files) --------------------------------
 VT, MC = 0xffffffc00106a360, 0xffffffc00106a4a0
 STATE = 0xffffffc001540448; DROP = STATE + 312
-assert get(DROP, 40) == bytes(40)
+assert get(DROP, 4 * ROWS) == bytes(4 * ROWS)
 u64(VT + 32, OLD, TAB, 'volt_table'); u64(VT + 40, OLD + 4, TAB + 4, 'volt_table'); u64(VT + 48, STATE + 200, DROP, 'volt_table')
-u32(VT + 64, 8, 10, 'volt_table'); u32(VT + 76, 1000000, MAX_UV, 'volt_table')
-u64(MC + 32, OLD, TAB, 'max_clock'); u32(MC + 64, 8, 10, 'max_clock')
-u32(0xffffffc00020796c, 0xf100203f, 0xf100283f, 'gpu_uv: 10 rows')
+u32(VT + 64, 8, ROWS, 'volt_table'); u32(VT + 76, 1000000, MAX_UV, 'volt_table')
+u64(MC + 32, OLD, TAB, 'max_clock'); u32(MC + 64, 8, ROWS, 'max_clock')
+u32(0xffffffc00020796c, 0xf100203f, 0xf100003f | ROWS << 10, 'gpu_uv: rows')
 u64(BASE + 0x2c20, STATE + 196, DROP - 4, 'gpu_uv')
 
 # ---- code -------------------------------------------------------------------
@@ -119,7 +120,7 @@ assert struct.unpack('<Q', get(sym['__ksymtab_kernel_kobj'], 8))[0] == ext['kern
 CONST = ATTR2 + 16 * 62                                             # read-only data behind the settings
 with tempfile.TemporaryDirectory() as d:
     R = lambda *c: subprocess.run([os.path.join(llvm, c[0]), *c[1:]], check=True, capture_output=True, text=True).stdout
-    R('clang', '-target', 'aarch64-linux-gnu', '-c', '-DADD0=%d' % ADD[0], '-DADD1=%d' % ADD[1], '-DRATE0=%d' % (MHZ[0] * 10**6), '-DRATE1=%d' % (MHZ[1] * 10**6), here + '/cave_gpu.S', '-o', d + '/c.o')
+    R('clang', '-target', 'aarch64-linux-gnu', '-c', '-DNEW=%d' % NEW, '-DADDS=' + ','.join(map(str, ADD)), here + '/cave_gpu.S', '-o', d + '/c.o')
     R('clang', '-target', 'aarch64-linux-gnu', '-mcpu=cortex-a53', '-Os', '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-pic', '-mgeneral-regs-only', '-ffixed-x18',
       '-fno-stack-protector', '-fomit-frame-pointer', '-fno-asynchronous-unwind-tables', '-c', here + '/gpu_files.c', '-o', d + '/f.o')
     open(d + '/c.lds', 'w').write('''SECTIONS { . = %#x; .code : { *c.o(.text) *f.o(.text) } . = %#x; .const : { *(.rodata*) }
@@ -159,5 +160,5 @@ if arg.name:
     put(banner, get(banner, size), line.ljust(size, b'\0'), 'name')
 
 open(out, 'wb').write(I)
-print('%d bytes changed, %d of new code, GPU steps %s MHz (+%s mV over 852 MHz, at most 1000 mV)' % (sum(a != b for a, b in zip(I, orig)), len(code), ' and '.join(map(str, MHZ)), ' / +'.join('%g' % (a / 1000) for a in ADD)))
+print('%d bytes changed, %d of new code, GPU steps %s MHz (+%s mV over 852 MHz, at most 1000 mV)' % (sum(a != b for a, b in zip(I, orig)), len(code), ', '.join(map(str, MHZ)), ' / +'.join('%g' % (a / 1000) for a in ADD)))
 print(hashlib.sha256(I).hexdigest(), out)

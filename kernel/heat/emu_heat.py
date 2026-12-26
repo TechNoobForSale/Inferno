@@ -73,11 +73,12 @@ def old_update(cd):                                                      # therm
     t = [k.r64(n + 0x40) for d, _, inst in cdevs if d == cd for n in inst]
     return ('cpufreq_set_cur_state', (cd, max([x for x in t if x != emu.M64] or [0])))
 
-# ---- GPU: the real clock locks, the owner allows 1052 MHz ------------------
+# ---- GPU: the real clock locks, the owner allows the highest ------------------
 ctx, kb = k.alloc(0x300), k.alloc(0x2000); k.w64(PKBDEV, kb); k.w64(kb + 0x1d50, ctx)
-rows = 10 if k.r32(0xffffffc0013414e0) > 852 else 8
-gtab = 0xffffffc0013414e0 if rows == 10 else 0xffffffc001341900
-MHZ = [k.r32(gtab + 48 * i) for i in range(rows)]
+gtab = 0xffffffc0013414e0 if k.r32(0xffffffc0013414e0) > 852 else 0xffffffc001341900
+MHZ = [k.r32(gtab)]
+while MHZ[-1] > 266: MHZ.append(k.r32(gtab + 48 * len(MHZ))); assert len(MHZ) < 20
+rows = len(MHZ)
 k.w64(ctx + 0x60, gtab); k.w32(ctx + 0x68, rows); k.w32(ctx + 0x6c, 3); k.w(ctx + 0x90, 1, 'B'); k.w(ctx + 0x135, 1, 'B'); k.w32(ctx + 0x118, MHZ[0]); k.w32(ctx + 0x120, 266)
 for i, x in enumerate((544, 350, 266, 266, 266)): k.w32(ctx + 0x138 + 4 * i, x)
 k.w32(CAP, MHZ[0]); k.w32(ctx + 0x10c, 772)

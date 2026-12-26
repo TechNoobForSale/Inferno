@@ -16,13 +16,18 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 | 18:52 | 1052 MHz, 950 mV | The GPU hung within 3 s |
 | 18:54 | 1052 MHz, 1000 mV | The GPU hung within 3 s |
 | 18:55 | 1052 MHz, 975 mV | The GPU hung at once |
+| 18:56 | **940 MHz, 925 mV** | **Clean for 30 s, 1008 pictures, arithmetic +21.0 %**, 76 °C. The same voltage as 852 MHz |
+| 18:57 | 1052 MHz, 975 mV again | The whole phone froze |
 
-- 940 MHz is real, by the arithmetic. 1052 MHz has never drawn anything yet.
+- 940 MHz is real, by the arithmetic. 1052 MHz has never drawn a full test yet.
+- 940 needs no more than 852 gets, and 75 mV more don't help 1052 at all. So there is a wall in between. It may be the PLL,
+  which Samsung's later code limits to 1000 MHz, and then no voltage helps **[?]**. 972 and 1004 are there to find it.
 - **More voltage may be worse.** 940 failed at 1000 mV and was clean at 950. The owner suspected that and was right to try lower.
   The first `find` started at 1000 mV and gave up there, assuming that less voltage can only be worse. One failure is not a
   proof either: `gpulab map` counts errors at each voltage to tell a rare slip from a real upper limit.
 - In the clean 940 run the kernel once reported 772 MHz. Not explained yet. `map` counts how often that happens.
 - The battery went down to 3.34 V under this load.
+- RAM: the owner takes 1812 MHz as the ceiling of this phone, since 1856 froze under a heavy 3D load.
 - DevInfo Overlay shows the GPU's speed and load on this kernel (18:50).
 
 What else could stop the speed, read in the source:
@@ -35,10 +40,11 @@ What else could stop the speed, read in the source:
 
 ## The clock
 
-- The GPU's PLL makes 24 MHz × M / 6 **[S]**, so the speeds are 4 MHz apart. 939 and 1053 MHz were wanted, 940 (M = 235) and
-  1052 (M = 263) are the nearest. M / P / S and nothing else, so the speed is real if the PLL locks.
+- The GPU's PLL makes 24 MHz × M / 6 **[S]**, so the speeds are 4 MHz apart. The new steps are 940 (M = 235), 972 (243),
+  1004 (251) and 1052 (263). M / P / S and nothing else, so the speed is real if the PLL locks. Beta 1 had only 940 and 1052.
+- 1052 stays in as a lottery step: the test phone hangs or freezes there, another chip may not.
 - 1052 MHz is 5 % above the 1000 MHz that Samsung's later code gives as the limit of this PLL type.
-- Samsung's code waits for the lock without end. If the PLL can't do one of the two new speeds, the patch sets it to 772 MHz
+- Samsung's code waits for the lock without end. If the PLL can't do one of the new speeds, the patch sets it to 772 MHz
   after 1 ms and the kernel reports 772 **[E]**.
 - The phone starts with 772 MHz as the highest speed. The owner picks more in an app (`max_clock`).
 
@@ -51,8 +57,12 @@ What else could stop the speed, read in the source:
 | 700 | 825 | |
 | 772 | 862.5 | |
 | 852 | 925 | |
-| 940 | 993 to 1004 **[?]** | Kernel's default: 75 mV over 852 MHz, at most 1000 |
-| 1052 | 1080 to 1127 **[?]** | Kernel's default: 175 mV over 852 MHz, at most 1000 |
+| 940 | clean at 925 and 950 for 30 s | Kernel's default: 25 mV over 852 MHz (beta 1: 75) |
+| 972 | not tested yet | 50 mV over 852 MHz |
+| 1004 | not tested yet | 75 mV over 852 MHz |
+| 1052 | hangs up to 1000 | 175 mV over 852 MHz |
+
+No default goes above 1000 mV. The first estimate, 993 to 1004 mV for 940 MHz, was too high.
 
 - Samsung's device tree allows 1000 mV for this supply (BUCK6, `vdd_g3d`). The kernel never goes above that by itself. By hand,
   through `volt_table`, it takes up to 1100 mV, and the device tree's limit is raised for that.
@@ -61,9 +71,9 @@ What else could stop the speed, read in the source:
   GPU takes roughly 1.45 times the current and 1.75 times the power of 852 MHz at 925 mV **[?]**. A sudden switch-off or freeze
   under load can therefore be the supply, and then more voltage makes it worse.
 - `vdd_g3d` reads 500 mV while the GPU is idle. That is Samsung's standby voltage (second register of BUCK6, switched by a pin) **[S]**.
-- `get_match_volt()` returns the domain's highest voltage for a speed that isn't in the table, as with the RAM. The two new steps
+- `get_match_volt()` returns the domain's highest voltage for a speed that isn't in the table, as with the RAM. The new steps
   set their own.
-- Samsung's automatic voltage (CL-DVFS) runs in a small processor that knows eight levels. It is off for the two new ones, and
+- Samsung's automatic voltage (CL-DVFS) runs in a small processor that knows eight levels. It is off for the new ones, and
   852 MHz is still its level 0 **[E]**.
 - Chips with ASV table 12 stay at 700 MHz. Chips whose 852 MHz voltage makes no sense stay at 772 MHz, as in Kernel Zero **[E]**.
 
