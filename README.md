@@ -20,7 +20,8 @@ alone gain less, because something else in the chip limits them before the RAM d
 crash since 26 December 2026, so not for long yet. 1856 and 1872 MHz were just as clean in memory tests and still crashed in
 3DMark, so please do the test below.
 
-There are two kernels:
+**The newer kernel is [Insomniac Kernel Zero 2](https://github.com/TechNoobForSale/Insomniac-Kernel-Zero):** 1812 MHz RAM, GPU steps above 852 MHz and
+gradual throttling. 1812 MHz passed 3DMark Slingshot on the same phone. The two kernels below are the RAM work on its own:
 
 | | RAM | For |
 |---|---|---|
@@ -58,7 +59,7 @@ Back up **Boot**, **EFS** and **Data** in TWRP first and copy them to a PC.
 4. If all of it passes, flash `Inferno-1792-G928F.zip`. The phone boots at 1552 MHz and goes to 1792 MHz 30 seconds after
    Android has started, so no boot depends on the overclock. If anything fails, flash `Inferno-1552-G928F.zip`.
 
-Check about a minute after the boot. The first number is the speed in kHz, the second the voltage in microvolts. At full speed
+Check about a minute after the boot (on Linux and macOS put a `\` before each `$`). The first number is the speed in kHz, the second the voltage in microvolts. At full speed
 that is `1792000` and `900000`:
 
 ```sh

@@ -2,7 +2,15 @@
 
 Written on 26 December 2026 for Insomniac Kernel Zero 2, which joins Inferno's RAM step with this. **[E]** means checked in the
 emulator with the kernel's own code, **[S]** read in Samsung's source or the image, **[?]** estimated. The first build started on the
-phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU results so far are in the next section.
+phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV.
+
+**Where it ended:** 852 MHz stays the highest GPU speed that passes 3DMark on the test phone. 872, 904 and 940 MHz all fail there and stay
+in the kernel for other phones to try. **It isn't known whether this phone is the problem or whether there is a wall that stops
+every S6 edge+.** For the phone: its chip is one of the weakest grades, and its battery is worn. For a wall: 852 MHz runs at 875 mV, and 872 MHz fails at 950. That is 75 mV
+more for 20 MHz and still not enough, while Samsung's curve asks for about 16 mV. A weak chip alone gets steeper, it doesn't usually stop
+like that. The owner also found the higher steps more stable at lower temperatures, which speaks for a physical limit and against a fault in the code:
+more voltage adds heat, and heat takes the gained speed away again **[?]**. Another suspect is the timing of the GPU's own memories, which is fixed at
+a slow setting (below) **[?]**. Only other phones, or a test of that setting, can tell.
 
 ## Results on the phone
 
@@ -28,7 +36,8 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 | 19:58 | 872 MHz, 900 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | **Froze too**, reset reason `DPON` = watchdog |
 | 20:09 | **852 MHz, 887.5 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot** | **Passed**, with a slightly higher score from the faster RAM (owner; no numbers given). First 3DMark pass at 1812 MHz RAM. 875 mV had passed before, on the old kernel |
 | 20:15 | 872 MHz, 925 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | Froze, but **much further on than at 900 mV** |
-| 20:21 | 872 MHz, 950 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | **The phone switched off completely** and came back in offline charging. Not the usual freeze and watchdog restart. Cause open: supply voltage dropping (aged battery, 3.34 V seen under load) or the RAM. 940 MHz at 975 mV needs about 14 % more GPU power by the estimate and only froze, so a fixed current limit is less likely |
+| 20:21 | 872 MHz, 950 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | **The phone switched off completely** and came back in offline charging. Not the usual freeze and watchdog restart. Cause open: the battery showed 60 % afterwards, but it is worn (81 % health, 3.34 V seen under load), so its voltage may have dropped too far. The RAM crashes of this phone looked like this as well. Not tested any further, by the owner's decision. 940 MHz at 975 mV needs about 14 % more GPU power by the estimate and only froze, so a fixed current limit is less likely |
+| 20:29 | 852 MHz, 875 mV, RAM at 1812 MHz | Runs fine (owner, load not stated) |
 
 - 940 MHz is real, by the arithmetic. 1052 MHz has never drawn a full test yet.
 - **Sorted by speed × voltage, which is roughly the GPU's current, the results split cleanly** (852 MHz at 925 mV = 1):
@@ -43,8 +52,8 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
   | 972, 975 mV | 1.20 | 319 pixels at once |
   | 1052, 950 to 1000 mV | 1.27 to 1.34 | hangs, freezes |
 
-  So the limit looks like current, not speed: the supply sags or limits, and more voltage takes more current **[?]**. Leakage is left
-  out. The test for it: 972 MHz at 912.5 mV (1.13) should be clean, unless the speed really needs more voltage.
+  At that point the limit looked like current, not speed. **3DMark didn't confirm it:** 872 MHz at 900 mV is below 1.00 in this
+  table and froze, and 925 mV got further than 900. The order may still hold for these short tests. Leakage is left out.
 - The other suspect for 1052 is the PLL, which Samsung's later code limits to 1000 MHz.
 - **More voltage may be worse.** 940 failed at 1000 mV and was clean at 950. The owner suspected that and was right to try lower.
   The first `find` started at 1000 mV and gave up there, assuming that less voltage can only be worse. One failure is not a
@@ -60,8 +69,8 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 
 - So 30 s clean in `gpulab` isn't enough, as with the RAM: 3DMark decides.
 - **940 MHz is out for this phone:** 3DMark freezes at 925, 950 and 975 mV, at a similar point. So voltage alone isn't what it lacks.
-- **The limit is the chip, not the kernel.** 852 MHz passes on the same kernel, and 872 MHz gets much further with 925 mV than with
-  900 mV. A kernel fault or a current limit wouldn't improve with more voltage. No step above 852 MHz has passed 3DMark on this phone.
+- **Probably not a fault in the kernel patch.** 852 MHz passes on the same kernel, and 872 MHz gets much further with 925 mV than with
+  900 mV, which a fault in the code wouldn't explain. No step above 852 MHz has passed 3DMark on this phone.
 - **The test phone's chip is a weak one.** Its groups (boot log, 0 = worst, 15 = best): big cores 6, small cores 8, GPU 7, RAM
   controller 8. AnandTech's Exynos 7420 deep dive puts most chips at 10 to 11 and had seen no report below 6. Samsung gives this GPU
   925 mV at 852 MHz, a group 10 or 11 chip 887.5 or 875 mV. The voltages of 872, 904 and 940 MHz are set relative to each chip's
@@ -120,7 +129,7 @@ What else could stop the speed, read in the source:
 | 600 | 781.25 | |
 | 700 | 825 | |
 | 772 | 862.5 | |
-| 852 | 925 | Passes 3DMark at 887.5 mV |
+| 852 | 925 | Passes 3DMark at 887.5 mV, runs at 875 |
 | 872 | froze in 3DMark at 900 and 925 mV, phone switched off at 950 mV | Beta 5: 12.5 mV over 852 MHz |
 | 904 | froze in 3DMark at 925 mV | 25 mV over 852 MHz |
 | 940 | clean at 925 and 950 for 30 s, froze in 3DMark at 925, 950 and 975 | 37.5 mV over 852 MHz (beta 1: 75, beta 3: 25) |

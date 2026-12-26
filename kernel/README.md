@@ -34,7 +34,8 @@ python3 kernel/heat/emu_heat.py Image.full dt.heat kallsyms.txt           # thro
 python3 kernel/test_zip.py out.zip Insomniac-Kernel-Zero-G928F-GPU772.img # installer
 ```
 
-Beta 5 (26 December) calls itself `3.10.61-Insomniac Zero 2 beta 5`: `Image.full` 37c49899…75ac, zip ec0e4bb9…2091. Beta 3 was built with
+**Release 2.0.0** (26 December): `Image.full` 0d8e244f…7f86, zip 678f53cf…add6. It is beta 5 with another name, 16 bytes differ. The Zero repository has
+a copy of these scripts under `zero2/`. Beta 5 calls itself `3.10.61-Insomniac Zero 2 beta 5`: `Image.full` 37c49899…75ac, zip ec0e4bb9…2091. Beta 3 was built with
 `--mhz 1052,1004,972,940 --add 175000,75000,50000,25000` and calls itself `3.10.61-Insomniac Zero 2 beta 3`: `Image.full` 091e01fe…4224, zip 7e9a218b…180e. The RAM image and `dt.heat`
 are those of beta 1. Beta 2 had a memory overlap, see [docs/gpu-and-heat.md](../docs/gpu-and-heat.md). Give every build its own name, or hKtweaks shows voltages it saved for another step list.
 
