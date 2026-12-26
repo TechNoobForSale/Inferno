@@ -1,0 +1,88 @@
+What the finished kernels showed on the phone, 25 and 26 December 2026, SM-G928F. Times are CET.
+"[...]" lines are notes added later. The story behind it: ../test-log.md, sections 9 to 11.
+
+### 22:59:29  1872 MHz, first 3DMark crash, from /proc/last_kmsg
+[Only the crash itself. The rest of that file holds data of the phone and its owner.]
+[  701.803736]  [5:RxComputationTh:13536] Unable to handle kernel paging request at virtual address 128001a0f9407ffb
+[  701.803838]  [5:RxComputationTh:13536] Internal error: Oops - BUG: 96000004 [#1] PREEMPT SMP
+[  701.803861]  [5:RxComputationTh:13536] CPUMERRSR: 0000000000000000, L2MERRSR: 0000000000000000
+[  701.805853] PC is at find_vma+0x30/0x6c
+[  701.805860] LR is at do_page_fault+0x11c/0x34c
+[  701.805865] pc : [<ffffffc0002dc230>] lr : [<ffffffc000218958>] pstate: a0000045
+[  701.805932] x5 : aa1303e0f9000680 x4 : f2fbd5a0d2804000
+[  701.805937] x3 : ffffffc0ee92bc00 x2 : 128001a0f9408013
+[  701.805942] x1 : 000000006b4f3a28 x0 : ffffffc0002092c0
+[bootloader, right after the restart]
+[TMU] 59, 59, 60, 56
+s5p_check_upload: MAGIC(0x66262564), RST_STAT(0x20000000)
+
+### 23:16  max_freq after the 3DMark run that passed at 1552 MHz
+1552000
+
+### 23:20:38  1872 MHz, second 3DMark crash. No message from the kernel, only the bootloader's lines
+[TMU] 57, 57, 58, 54
+s5p_check_upload: MAGIC(0x66262564), RST_STAT(0x20000000)
+
+### 23:26  1872 MHz kernel, speed and voltage of vdd_mif held at the top step
+1872000
+1000000
+[1000 mV. 900 mV was intended.]
+
+### 23:39  1856 MHz kernel, the same, once before and once after the 30 seconds were over
+1552000
+837500
+1856000
+900000
+
+### 23:42  1856 MHz kernel, volt_table
+1856000 900000
+1552000 837500
+1264000 768750
+1026000 743750
+836000 725000
+635000 700000
+543000 700000
+418000 700000
+259000 700000
+167000 700000
+133000 700000
+100000 700000
+
+### 23:50  1856 MHz kernel, time_in_state_raw (kHz, milliseconds) after the 3DMark run that passed
+ 1856000    330180
+ 1552000     56440
+ 1264000      4990
+ 1026000    260530
+  836000      5260
+  635000      8490
+  543000      1050
+  418000      2700
+  348000         0
+  259000     22910
+  167000         0
+  133000         0
+  100000         0
+
+### 23:52  1856 MHz kernel, freeze in graphics test 2, restarted by hand. Bootloader:
+[TMU] 52, 52, 52, 50
+s5p_check_upload: MAGIC(0x66262564), RST_STAT(0x10000)
+[0x10000 is the restart by the keys (PINRST), 0x20000000 one by software.]
+
+### 26 December, 00:04  1792 MHz kernel, speed and voltage
+1792000
+900000
+
+### 00:13  1792 MHz kernel, time_in_state_raw after 3DMark Slingshot Extreme Unlimited passed
+ 1792000    434330
+ 1552000     56400
+ 1264000      7040
+ 1026000     79710
+  836000      3630
+  635000      8770
+  543000       440
+  418000      5860
+  348000         0
+  259000     31260
+  167000         0
+  133000         0
+  100000         0

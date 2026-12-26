@@ -12,6 +12,8 @@ This is the most promising lead above 1920 MHz.
 - **Idea:** the PHY also has a delay per line. Going by the register names, reading is `RD_DESKEW` at +0x190 and writing is
   `WR_DESKEW` at +0x1f0. Moving only lines 10, 13 and 15 should give channel 2 the same room as the others.
 - **Never tried:** nothing has been written to those registers. No public document describes them, the names and offsets are inferred.
+- **Already read once:** the 128 write and read delays per line are in the [first dump](../research/logs/2026-12-25-lab.txt), the write ones as a
+  table in [ram-interface.md](../research/ram-interface.md#what-the-bootloader-trains-m).
 - **Start with:** reading them after several starts, and comparing with the windows from `miflab lines`. That test must
   stop at a line's first error. In its present form it goes too far and froze the phone, so it is blocked
   (`MIFLAB_STOP_TESTS=1` unblocks it).
@@ -37,7 +39,7 @@ runs, see [findings](findings.md), section 9. Not separated yet, in the order wo
 2. **A supply that dips under a heavy GPU load.** Try 925 and 950 mV at 1856 MHz. That needs no new kernel: write
    `1856000 925000` to `/sys/class/devfreq/exynos7-devfreq-mif/volt_table`. It counts from the next speed change on.
 3. **Delays that are right for each lane.** The kernel uses one value for all lanes. `bake.py` takes one per lane.
-4. **The speeds between 1792 and 1856 MHz.** Nobody has run 3DMark there yet. `bake.py --fast` takes any multiple of 4 MHz from
+4. **The speeds between 1792 and 1856 MHz.** Nobody has reported 3DMark there yet. The owner of the test phone has a 1812 MHz build to try next. `bake.py --fast` takes any multiple of 4 MHz from
    1744 to 1904.
 5. **Read latency 36**, see the section above. 3DMark may simply hit what the specification warns about.
 
@@ -54,6 +56,12 @@ Together with a fix for the weak lines it may be worth another try. The voltage 
 The limit moved between 1920 and 1936 MHz from one start to the next. A kernel that measures and centres its delays after
 each boot could use more of the room. Each stopped-phone measurement takes about 40 ms, but it has to know
 that nobody else, such as sound, modem or Wi-Fi, reads the RAM at that moment. `miflab quiet` counts foreign traffic.
+
+## Does one phone's delay fit all?
+
+One fixed path of about 250 picoseconds explains the write delays of all measured speeds, see the
+[model](../research/ram-interface.md#why-the-write-delay-has-to-grow-with-the-speed-i). If it's right, other S6 edge+ phones need nearly the same
+values, and `miflab tune` on a second phone would show it at once.
 
 ## Tighter timings
 
@@ -75,3 +83,4 @@ The 1792 MHz row keeps the JEDEC minimums in nanoseconds. Nobody has tried less.
 - **Galaxy S6 and S6 edge (SM-G920F, SM-G925F):** same chip, same driver, same 1552 MHz. A port looks feasible and
   nobody has done it. See [porting.md](porting.md).
 - **Galaxy Note 5:** the same, possibly with other RAM dies.
+- **Newer Exynos chips:** what the kernels of the 8890, 8895 and 9810 show is in [other-chips.md](../research/other-chips.md).

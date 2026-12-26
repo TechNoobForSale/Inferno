@@ -38,8 +38,11 @@ in GPU772's export table, so it resolves and loads.
    load. A normal reboot does not change this; to fully revert, flash the stock
    GPU772 image or restore the Boot backup.
 3. `su -c 'insmod /data/local/tmp/inferno_probe.ko'`
-   `su -c 'dmesg | grep inferno_probe | tail -40'`
+   `su -c 'cat /proc/inferno_probe'`
    `su -c 'rmmod inferno_probe'`
    This only reads registers. It confirms modules run and records the true
    stock 1552 MHz baseline. If the phone reboots instead of printing, nothing is
-   persisted; report the dmesg/last_kmsg and the build is corrected.
+   persisted.
+
+   Result on the phone (25 December 2026): it ran, and the clock and all timings
+   matched Samsung's tables, see `../research/test-log.md`, section 2.

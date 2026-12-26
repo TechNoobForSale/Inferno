@@ -98,12 +98,16 @@ Ideas and untested leads, with everything needed to continue: [docs/open-ends.md
 
 | | |
 |---|---|
-| [docs/findings.md](docs/findings.md) | How it works, every result, what failed and why |
+| [docs/findings.md](docs/findings.md) | How it works, the results, what failed and why |
+| [research/test-log.md](research/test-log.md) | **Everything we tried**, in order: all speeds, every wrong bit, the crashes, the dead ends, what we got wrong |
+| [research/ram-interface.md](research/ram-interface.md) | Reference: registers, timings, trained delays, voltages, refresh and heat rules |
+| [research/addresses.md](research/addresses.md) | Every hardware and kernel address, and every place the patch changes |
+| [research/logs/](research/logs/) | What the phone printed, and all 77 measured steps as a table |
 | [docs/open-ends.md](docs/open-ends.md) | The 3DMark question, data lines, 1936 MHz and up, read latency 36, tighter timings |
 | [docs/porting.md](docs/porting.md) | The change in terms of Samsung's source, for other kernels |
 | [kernel/](kernel/) | The kernel patch, its emulator test and the packing script |
 | [lab/](lab/) | Module and test tool for trying speeds without flashing |
-| [research/](research/) | Notes from before the first test, map of the GPU772 kernel |
+| [research/](research/) | The rest: newer Exynos chips, notes from before the first test, map of the GPU772 kernel |
 | `pll-readback` branch | An earlier way to read the RAM's real clock. Never flashed, the module does the same |
 
 ## Credits

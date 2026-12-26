@@ -3,6 +3,10 @@
 All results come from one SM-G928F (Samsung LPDDR4, 8 Gb dies, voltage group 8) in December 2026. Speeds are RAM clocks;
 the data rate is twice that. "GB checked" is data written by the GPU, read back and compared.
 
+This page is the short version. The long one, with every test in order, all wrong bits, the dead ends and the original output of the
+phone, is the [test log](../research/test-log.md). Registers, timings and trained delays are in
+[ram-interface.md](../research/ram-interface.md).
+
 ## 1. The kernel owns the RAM speed
 
 On newer Exynos chips and on Snapdragon, firmware switches the RAM clock. On the Exynos 7420 the kernel does it alone, in
@@ -61,11 +65,12 @@ RAM runs from the second PLL, 83,750 round trips were clean. In the kernel this 
 | Speed | Results with centred lanes, 900 mV unless noted |
 |---:|---|
 | 1792 | 988 GB clean with Samsung's delays. **3DMark Slingshot Extreme Unlimited passed**, and it is stable in daily use so far (section 9). The release speed |
-| 1856 | 503 GB clean. **3DMark ran through once and froze the phone the second time** (section 9) |
-| 1872 | Always clean in memory tests: 340, 496 and 503 GB with the module, 990 GB with the first finished kernel, which gave it 1000 mV by mistake. **Crashed twice in 3DMark** (section 9) |
-| 1888 | 340 GB clean |
-| 1904 | 330, 340 and 335 GB clean, failed once after 67 GB with the RAM supply raised to 1150 mV |
-| 1920 | 330, 335 and 340 GB (950 mV) clean, failed once after 9 GB |
+| 1808, 1824, 1840 | 328 GB clean each. Never tried in 3DMark |
+| 1856 | 331 and 503 GB clean. **3DMark ran through once and froze the phone the second time** (section 9) |
+| 1872 | Always clean in memory tests: 331, 337, 496 and 503 GB with the module, 990 GB with the first finished kernel, which gave it 1000 mV by mistake. **Crashed twice in 3DMark** (section 9) |
+| 1888 | 331 and 337 GB clean |
+| 1904 | 332, 340 and 335 GB clean, failed once after 67 GB with the RAM supply raised to 1150 mV |
+| 1920 | 332, 335 and 340 GB (950 mV) clean, failed once after 9 GB |
 | 1936 | Always failed: after 23 and 196 GB at 900 mV, after 300 GB at 950 mV |
 
 The limit moves a little from start to start, probably because the bootloader trains slightly differently each time.
@@ -137,7 +142,7 @@ was at 1856 MHz in the run that passed. The freeze came one run later, so the wr
 cores and 37.5 mV less on the GPU. It was stable for a long time, but with the RAM held at 1464 MHz in games. Faster RAM lets the
 CPU and GPU work harder. The missing test is 3DMark with their normal voltages, see [open ends](open-ends.md).
 
-**Don't trust a memory test alone.** Almost 3 TB of clean data at 1856 and 1872 MHz said nothing about this.
+**Don't trust a memory test alone.** About 3.5 TB of clean data at 1856 and 1872 MHz said nothing about this.
 
 A practical note: after a crash that needs a forced restart, `/proc/last_kmsg` doesn't show the end. It holds the first 512 KB of
 a 2 MB ring, and the bootloader starts at its beginning again.

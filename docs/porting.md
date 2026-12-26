@@ -76,7 +76,8 @@ checked on the phone:
 1. The RAM. `dmesg` prints `LP4_SEC` and the die size early in the boot. The values above are for `LP4_SEC` with 6 or 8 Gb.
 2. The delays. The bootloader trains each phone on its own. +5/+3 at 1792 MHz is the starting point, not a promise.
 3. The kernel image. `bake.py` holds addresses of the GPU772 kernel for the SM-G928F and refuses anything else. Another
-   binary kernel needs its own addresses, [research/gpu772-map.md](../research/gpu772-map.md) shows how they were found.
+   binary kernel needs its own addresses, [research/addresses.md](../research/addresses.md) lists what each one is, and
+   [research/tools/kdis.py](../research/tools/kdis.py) helps to find them.
 
 Then test in this order: speed held, switching, sleep, and a heavy 3D benchmark several times. Each finds errors that the one before
 never shows.

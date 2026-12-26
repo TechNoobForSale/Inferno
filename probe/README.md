@@ -2,7 +2,7 @@
 
 A loadable kernel module for the SM-G928F running Insomniac Kernel Zero GPU772.
 It reads the live MIF PLL (CMU_TOPC) and every DRAM channel's active timing set,
-prints them to the kernel log, and changes **nothing**. It is the first step of
+shows them in `/proc/inferno_probe`, and changes **nothing**. It is the first step of
 the MIF overclock work: it proves out-of-tree modules run on this kernel and
 records the true stock baseline (so a reported clock can be checked against the
 real PLL registers, not trusted blindly).
@@ -32,11 +32,15 @@ vermagic reads `3.10.61SmokkieKERNEL_v2 SMP preempt mod_unload aarch64`.
 
 ```sh
 su -c 'insmod /data/local/tmp/inferno_probe.ko'
-su -c 'dmesg | grep inferno_probe | tail -40'
+su -c 'cat /proc/inferno_probe'
 su -c 'rmmod inferno_probe'
 ```
 
-If `insmod` returns with no error and the dmesg lines appear, modules run.
+The first version wrote to the kernel log, but `dmesg` is restricted on this kernel.
+This is the second one, which ran on the phone on 25 December 2026
+([its output](../research/logs/2026-12-25-lab.txt)).
+
+If `insmod` returns with no error and the file is there, modules run.
 If the phone reboots instead, the `struct module` layout did not match; nothing
 is persisted, and the build is corrected. A normal reboot always returns to
 stock settings — this module stores nothing and does not load at boot.

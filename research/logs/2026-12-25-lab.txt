@@ -1,0 +1,1100 @@
+What miflab and the modules printed on the phone, 25 December 2026, SM-G928F.
+
+Copied from the terminal as it was. Left out: the PC's prompts and chat, file copying, two empty first tries, linker
+warnings, and results that were pasted a second time. "[...]" lines are notes added later.
+### is the time (CET) when the output was sent, a little after the run.
+The version of miflab changed between the runs, so its wording does too.
+What each run led to: ../test-log.md. All steps as a table: steps.csv, made by steps.py from this file.
+
+### 16:55
+[the read-only probe (probe/), RAM idle at 635 MHz]
+$ cat /proc/inferno_probe
+kernel=3.10.61-Insomniac Kernel Zero
+MIF_CON=a27b0621 SEL=00111100 STAT=00001100
+PLL P=6 M=635 S=1 en=1 lock=1 Fout=1270.000 MHz -> MIF=635.000 MHz
+mux SEL bit16=1 bit20(mif_pll)=1 STAT[22:20]=0 STAT[27:24]=0
+ch0 DREX RfcPb=00000a0f Row0=1d2442c8 Data0=2322a310 Power0=1c1f0233 RdFetch0=00002002 Etc0=00000000
+ch0 PHY CON0=c1300000 CON1=0c104040 CON3=001a227b ZQ9=00001616
+ch1 DREX RfcPb=00000a0f Row0=1d2442c8 Data0=2322a310 Power0=1c1f0233 RdFetch0=00002002 Etc0=00000000
+ch1 PHY CON0=c1300000 CON1=0c104040 CON3=001a227b ZQ9=00001616
+ch2 DREX RfcPb=00000a0f Row0=1d2442c8 Data0=2322a310 Power0=1c1f0233 RdFetch0=00002002 Etc0=00000000
+ch2 PHY CON0=c1300000 CON1=0c104040 CON3=001a227b ZQ9=00001616
+ch3 DREX RfcPb=00000a0f Row0=1d2442c8 Data0=2322a310 Power0=1c1f0233 RdFetch0=00002002 Etc0=00000000
+ch3 PHY CON0=c1300000 CON1=0c104040 CON3=001a227b ZQ9=00001616
+done (read-only)
+
+### 17:24
+$ miflab base
+== miflab base, 2026-12-25 16:23:53
+The module did not load: No error information (code 205)
+Back at stock.
+
+### 17:28
+$ miflab base
+== miflab base, 2026-12-25 16:27:29
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 7.10  write 6.01  copy 7.07 GB/s  latency 207.3 ns
+  0 wrong in 206 GB, hottest sensor 96 C, battery 21.2 C
+  The phone did not stay at 1552 MHz, so this doesn't count.
+Back at stock.
+
+### 17:37
+$ miflab climb 1568 1600
+== miflab climb, 2026-12-25 17:36:58
+Load: Mali-T760, 128 MB
+Stock 1552 MHz
+  PLL 1464 MHz, counted 1464.0 MHz (DDR 2928), VDD_MIF 800.00 mV
+  read 12.28  write 9.87  copy -1.00 GB/s  latency 248.5 ns
+  (GPU traffic, GPU at 772 MHz)
+  0 wrong in 0 GB, hottest sensor 35 C, battery 22.2 C, RAM heat level 0 (4 is hot)
+  The GPU did not finish its work.
+Back at stock.
+
+### 17:46
+$ miflab climb 1568 1600
+== miflab climb, 2026-12-25 17:44:18
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.71  write 15.36  copy 10.10 GB/s  latency 247.5 ns
+  (GPU at 600 MHz plus the big cores)
+  0 wrong in 80 GB, hottest sensor 48 C, battery 21.5 C, RAM heat level 2 (4 is hot)
+1568 MHz at 837.50 mV
+  PLL 1568 MHz, counted 1568.0 MHz (DDR 3136), VDD_MIF 837.50 mV
+  read 17.75 (+0.2%)  write 15.36 (+0.0%)  copy 10.18 GB/s (+0.7%)  latency 247.2 ns (-0.1%)
+  (GPU at 600 MHz plus the big cores)
+  0 wrong in 313 GB, hottest sensor 56 C, battery 21.6 C, RAM heat level 3 (4 is hot)
+  PASSED
+1584 MHz at 837.50 mV
+  PLL 1584 MHz, counted 1584.0 MHz (DDR 3168), VDD_MIF 837.50 mV
+  read 17.77 (+0.4%)  write 15.34 (-0.1%)  copy 10.17 GB/s (+0.7%)  latency 252.5 ns (+2.0%)
+  (GPU at 600 MHz plus the big cores)
+  0 wrong in 314 GB, hottest sensor 58 C, battery 21.9 C, RAM heat level 3 (4 is hot)
+  PASSED
+1600 MHz at 837.50 mV
+  PLL 1600 MHz, counted 1600.0 MHz (DDR 3200), VDD_MIF 837.50 mV
+  read 17.83 (+0.7%)  write 15.40 (+0.3%)  copy 10.28 GB/s (+1.8%)  latency 244.1 ns (-1.4%)
+  (GPU at 600 MHz plus the big cores)
+  0 wrong in 316 GB, hottest sensor 59 C, battery 22.4 C, RAM heat level 3 (4 is hot)
+  PASSED
+Back at stock.
+
+### 18:00
+$ miflab proof 1600
+== miflab proof, 2026-12-25 17:58:56
+Load: Mali-T760, 512 MB
+1. The clock that the RAM chips count themselves
+  set 1264: counter 1264.0, RAM chips 1552.0 MHz (+-0.0)  <- Samsung's own step
+  set 1464: counter 1464.0, RAM chips 1552.0 MHz (+-0.0)  <- Samsung's own step
+  set 1552: counter 1552.0, RAM chips 1552.0 MHz (+-0.0)  <- reference
+  set 1600: counter 1600.0, RAM chips 1552.0 MHz (+-0.0)  <- the overclock
+  delay lines at 1264: 10100070/2e806807 10100070/2e006707 10100070/2f006807 10100070/30006a07
+  delay lines at 1464: 10100070/2e805f07 10100070/2e005d07 10100070/2f006007 10100070/30006007
+  delay lines at 1552: 10100070/2e805f07 10100070/2e005d07 10100070/2f005f07 10100070/30006007
+  delay lines at 1600: 10100070/2e805b07 10100070/2e005b07 10100070/2f005d07 10100070/30005d07
+2. Bandwidth, GPU and big cores together
+  1264 MHz (counter 1264.0, GPU 772, 58 C):  read 13.76 (-24.1% +-10.4)  write 13.63 (-12.6% +-0.1)  copy 8.34 (-17.9% +-0.2)
+  1464 MHz (counter 1464.0, GPU 772, 58 C):  read 17.73 (-2.1% +-0.2)  write 15.37 (-1.4% +-0.1)  copy 9.58 (-5.8% +-0.2)
+  1552 MHz (counter 1552.0, GPU 772, 59 C):  read 18.11  write 15.58  copy 10.16
+  1600 MHz (counter 1600.0, GPU 772, 59 C):  read 18.31 (+1.1% +-0.2)  write 15.63 (+0.3% +-0.1)  copy 10.43 (+2.6% +-0.1)
+  Clock change against 1552: -18.6%, -5.7% and +3.1%
+Back at stock.
+
+### 18:01
+$ grep osc_mode /data/local/tmp/miflab.txt
+gpu_rule=on osc_mode=1 osc=4112 4112 4112 4112
+gpu_rule=on osc_mode=1 osc=4112 4112 4112 4112
+gpu_rule=on osc_mode=1 osc=4112 4112 4112 4112
+gpu_rule=on osc_mode=1 osc=4112 4112 4112 4112
+
+### 18:05
+$ miflab proof 1600
+== miflab proof, 2026-12-25 18:04:35
+Load: Mali-T760, 512 MB
+1. The clock that the RAM chips count themselves
+  No live count (always 22790.4), so this part proves nothing.
+  Delay line (one clock pulse, shorter = faster; the voltage counts too):
+  1264 MHz at 768.75 mV: 104.33 (+10.1% +-0.2)
+  1464 MHz at 800.00 mV: 95.05 (+0.3% +-0.1)
+  1552 MHz at 837.50 mV: 94.78
+  1600 MHz at 837.50 mV: 91.88 (-3.1% +-0.1)
+2. Bandwidth, GPU and big cores together
+  1264 MHz (counter 1264.0, GPU 772, 58 C):  read 13.74 (-23.9% +-10.4)  write 13.59 (-12.9% +-0.1)  copy 8.37 (-17.7% +-0.2)
+  1464 MHz (counter 1464.0, GPU 772, 58 C):  read 17.70 (-2.0% +-0.0)  write 15.41 (-1.2% +-0.0)  copy 9.59 (-5.7% +-0.1)
+  1552 MHz (counter 1552.0, GPU 772, 59 C):  read 18.06  write 15.60  copy 10.17
+  1600 MHz (counter 1600.0, GPU 772, 59 C):  read 18.25 (+1.0% +-0.1)  write 15.62 (+0.2% +-0.1)  copy 10.44 (+2.6% +-0.1)
+  Clock change against 1552: -18.6%, -5.7% and +3.1%
+Back at stock.
+
+### 18:10
+$ miflab climb 1616 1696 862.5
+== miflab climb, 2026-12-25 18:07:18
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.12  write 15.61  copy 10.22 GB/s  latency 249.8 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 82 GB, hottest sensor 50 C, battery 22.6 C, RAM heat level 2 (4 is hot)
+1616 MHz at 862.50 mV
+  PLL 1616 MHz, counted 1616.0 MHz (DDR 3232), VDD_MIF 862.50 mV
+  read 18.34 (+1.2%)  write 15.67 (+0.4%)  copy 10.39 GB/s (+1.7%)  latency 252.0 ns (+0.9%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 320 GB, hottest sensor 58 C, battery 22.6 C, RAM heat level 3 (4 is hot)
+  PASSED
+1632 MHz at 862.50 mV
+  PLL 1632 MHz, counted 1632.0 MHz (DDR 3264), VDD_MIF 862.50 mV
+  read 18.37 (+1.3%)  write 15.66 (+0.3%)  copy 10.46 GB/s (+2.4%)  latency 252.0 ns (+0.9%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 321 GB, hottest sensor 60 C, battery 22.9 C, RAM heat level 3 (4 is hot)
+  PASSED
+1648 MHz at 862.50 mV
+  PLL 1648 MHz, counted 1648.0 MHz (DDR 3296), VDD_MIF 862.50 mV
+  read 18.43 (+1.7%)  write 15.70 (+0.6%)  copy 10.57 GB/s (+3.5%)  latency 249.7 ns (-0.0%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 323 GB, hottest sensor 62 C, battery 23.3 C, RAM heat level 3 (4 is hot)
+  PASSED
+1664 MHz at 862.50 mV
+  PLL 1664 MHz, counted 1664.0 MHz (DDR 3328), VDD_MIF 862.50 mV
+  read 18.49 (+2.0%)  write 15.69 (+0.5%)  copy 10.67 GB/s (+4.5%)  latency 245.1 ns (-1.9%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 324 GB, hottest sensor 62 C, battery 23.8 C, RAM heat level 3 (4 is hot)
+  PASSED
+1680 MHz at 862.50 mV
+  PLL 1680 MHz, counted 1680.0 MHz (DDR 3360), VDD_MIF 862.50 mV
+  read 18.55 (+2.3%)  write 15.74 (+0.8%)  copy 10.77 GB/s (+5.4%)  latency 245.5 ns (-1.7%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 326 GB, hottest sensor 64 C, battery 24.2 C, RAM heat level 3 (4 is hot)
+  PASSED
+1696 MHz at 862.50 mV
+  PLL 1696 MHz, counted 1696.0 MHz (DDR 3392), VDD_MIF 862.50 mV
+  read 18.59 (+2.6%)  write 15.76 (+0.9%)  copy 10.82 GB/s (+5.9%)  latency 250.7 ns (+0.4%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 327 GB, hottest sensor 64 C, battery 24.6 C, RAM heat level 3 (4 is hot)
+  PASSED
+Back at stock.
+
+### 18:14
+$ miflab climb 1712 1800 862.5
+== miflab climb, 2026-12-25 18:11:51
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.10  write 15.59  copy 10.23 GB/s  latency 255.9 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 82 GB, hottest sensor 53 C, battery 25.1 C, RAM heat level 3 (4 is hot)
+1712 MHz at 862.50 mV
+  PLL 1712 MHz, counted 1712.0 MHz (DDR 3424), VDD_MIF 862.50 mV
+  read 18.64 (+3.0%)  write 15.78 (+1.2%)  copy 10.97 GB/s (+7.3%)  latency 247.0 ns (-3.4%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 327 GB, hottest sensor 62 C, battery 25.0 C, RAM heat level 3 (4 is hot)
+  PASSED
+1728 MHz at 862.50 mV
+  PLL 1728 MHz, counted 1728.0 MHz (DDR 3456), VDD_MIF 862.50 mV
+  read 18.65 (+3.0%)  write 15.77 (+1.2%)  copy 11.03 GB/s (+7.8%)  latency 245.0 ns (-4.2%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 327 GB, hottest sensor 63 C, battery 25.3 C, RAM heat level 3 (4 is hot)
+  PASSED
+1744 MHz at 862.50 mV
+  PLL 1744 MHz, counted 1744.0 MHz (DDR 3488), VDD_MIF 862.50 mV
+  read 18.64 (+3.0%)  write 15.78 (+1.2%)  copy 11.11 GB/s (+8.6%)  latency 248.9 ns (-2.7%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 273 GB, hottest sensor 64 C, battery 25.6 C, RAM heat level 4 (4 is hot)
+  the kernel lowered the RAM to 1464 MHz
+  The kernel left this step by itself (heat or a limit), so it doesn't count.
+Back at stock.
+
+### 18:21
+$ miflab climb 1744 1904 862.5
+== miflab climb, 2026-12-25 18:19:11
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.99  write 15.51  copy 9.93 GB/s  latency 273.3 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 82 GB, hottest sensor 52 C, battery 24.4 C, RAM heat level 3 (limit 5)
+1744 MHz at 862.50 mV
+  PLL 1744 MHz, counted 1744.0 MHz (DDR 3488), VDD_MIF 862.50 mV
+  read 18.59 (+3.4%)  write 15.73 (+1.4%)  copy 10.81 GB/s (+8.8%)  latency 280.5 ns (+2.6%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 330 GB, hottest sensor 60 C, battery 24.4 C, RAM heat level 3 (limit 5)
+  PASSED
+1760 MHz at 862.50 mV
+  PLL 1760 MHz, counted 1760.0 MHz (DDR 3520), VDD_MIF 862.50 mV
+  read 18.61 (+3.4%)  write 15.71 (+1.3%)  copy 10.88 GB/s (+9.5%)  latency 278.6 ns (+1.9%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 330 GB, hottest sensor 62 C, battery 24.9 C, RAM heat level 3 (limit 5)
+  PASSED
+1776 MHz at 862.50 mV
+  PLL 1776 MHz, counted 1776.0 MHz (DDR 3552), VDD_MIF 862.50 mV
+  read 18.66 (+3.7%)  write 15.74 (+1.5%)  copy 10.94 GB/s (+10.1%)  latency 280.5 ns (+2.6%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 330 GB, hottest sensor 64 C, battery 25.0 C, RAM heat level 3 (limit 5)
+  PASSED
+1792 MHz at 862.50 mV
+  WRONG DATA core 3 offset 24269c0 wanted 5eb447d4b8d5a381 got 7eb447d4b8d5a381 (1 words)
+  PLL 1792 MHz, counted 1792.0 MHz (DDR 3584), VDD_MIF 862.50 mV
+  read 18.64 (+3.6%)  write 15.76 (+1.6%)  copy 10.96 GB/s (+10.3%)  latency 278.6 ns (+1.9%)
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 218 GB, hottest sensor 63 C, battery 25.3 C, RAM heat level 3 (limit 5)
+  FAILED: the memory returned wrong data. Restart the phone before using it.
+Back at stock.
+
+### 18:26
+$ miflab try 1792 900
+$ miflab climb 1808 1904 900
+== miflab try, 2026-12-25 18:23:02
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.18  write 15.64  copy 10.26 GB/s  latency 250.3 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 83 GB, hottest sensor 55 C, battery 25.5 C, RAM heat level 3 (limit 5)
+1792 MHz at 900.00 mV
+  PLL 1792 MHz, counted 1792.0 MHz (DDR 3584), VDD_MIF 900.00 mV
+  read 18.89 (+3.9%)  write 15.84 (+1.3%)  copy 11.40 GB/s (+11.1%)  latency 239.8 ns (-4.2%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 988 GB, hottest sensor 65 C, battery 26.0 C, RAM heat level 4 (limit 5)
+  PASSED
+Back at stock.
+== miflab climb, 2026-12-25 18:24:34
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.11  write 15.59  copy 9.98 GB/s  latency 245.2 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 82 GB, hottest sensor 60 C, battery 26.2 C, RAM heat level 3 (limit 5)
+1808 MHz at 900.00 mV
+  WRONG DATA (GPU) block 33e2bc wanted 5c27c52a bdef8cc6 1fb64fa6 8180e97a got 5c27c52a fdef8cc6 1fb64fa6 8180e97a (1 blocks)
+  PLL 1808 MHz, counted 1808.0 MHz (DDR 3616), VDD_MIF 900.00 mV
+  read 18.92 (+4.5%)  write 15.82 (+1.5%)  copy 11.23 GB/s (+12.5%)  latency 233.1 ns (-4.9%)
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 151 GB, hottest sensor 63 C, battery 26.4 C, RAM heat level 3 (limit 5)
+  FAILED: the memory returned wrong data. Restart the phone before using it.
+Back at stock.
+
+### 18:34
+$ insmod /data/local/tmp/inferno_phy.ko && cat /proc/inferno_phy && rmmod inferno_phy && grep System /proc/iomem
+khz=1026000 pll=a0ab0220
+phy0 000 570e5020 78c0002a 00144040 2b060000 18ff5000 00000000 0000f800 0300f00f
+phy0 020 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+phy0 040 00000000 00000000 00000000 00000000 00000000 -------- 00000000 00000000
+phy0 060 00000000 -------- -------- 00000000 00000000 00000000 00000000 00000000
+phy0 080 00000000 00000000 -------- -------- -------- 00000000 ee11dd22 bb447788
+phy0 0a0 000000aa 55aa55aa 55aa55aa 00000055 10100070 2e807b07 c1300000 161c40b0
+phy0 0c0 20400610 0434442c 00596596 40571000 0b000041 00000000 00000000 --------
+phy0 0e0 00000000 00000000 00000000 00000000 00000209 00000000 00000000 00000303
+phy0 100 00001817 00000000 00000000 -------- 00000707 00000000 00000000 --------
+phy0 120 00002f2d 00000000 00000000 -------- 00004043 00000000 00000000 --------
+phy0 140 00002c32 00000000 00000000 -------- 00005454 00000000 00000000 --------
+phy0 160 00004043 00000000 00000000 -------- 00000000 00000000 00000000 --------
+phy0 180 00002925 00000000 00000000 -------- 00001415 00000000 00000000 00001412
+phy0 1a0 00000000 00000000 00001616 00000000 00000000 00001514 00000000 00000000
+phy0 1c0 00001814 00000000 00000000 00001719 00000000 00000000 00001a15 00000000
+phy0 1e0 00000000 00001b19 00000000 00000000 0000454a 00000000 00000000 00004648
+phy0 200 00000000 00000000 00004649 00000000 00000000 0000464a 00000000 00000000
+phy0 220 00004345 00000000 00000000 00004848 00000000 00000000 00004246 00000000
+phy0 240 00000000 00004647 00000000 00000000 00004143 00000000 00000000 00001415
+phy1 000 570e5020 78c0002a 00144040 2b060000 18ff5000 00000000 0000f800 0300f00f
+phy1 020 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+phy1 040 00000000 00000000 00000000 00000000 00000000 -------- 00000000 00000000
+phy1 060 00000000 -------- -------- 00000000 00000000 00000000 00000000 00000000
+phy1 080 00000000 00000000 -------- -------- -------- 00000000 ee11dd22 bb447788
+phy1 0a0 000000aa 55aa55aa 55aa55aa 00000055 10100070 2e007807 c1300000 161c40b0
+phy1 0c0 20400610 0434442c 00596596 40571000 0b000041 00000000 00000000 --------
+phy1 0e0 00000000 00000000 00000000 00000000 00000a03 00000000 00000000 00000303
+phy1 100 00001816 00000000 00000000 -------- 00000807 00000000 00000000 --------
+phy1 120 00002f2c 00000000 00000000 -------- 00003f40 00000000 00000000 --------
+phy1 140 00002c30 00000000 00000000 -------- 00005251 00000000 00000000 --------
+phy1 160 00003f40 00000000 00000000 -------- 00000200 00000000 00000000 --------
+phy1 180 00002927 00000000 00000000 -------- 00001513 00000000 00000000 00001613
+phy1 1a0 00000000 00000000 00001514 00000000 00000000 00001713 00000000 00000000
+phy1 1c0 00001517 00000000 00000000 00001816 00000000 00000000 00001617 00000000
+phy1 1e0 00000000 00001919 00000000 00000000 00004647 00000000 00000000 00004648
+phy1 200 00000000 00000000 0000424a 00000000 00000000 00004747 00000000 00000000
+phy1 220 0000443e 00000000 00000000 00004543 00000000 00000000 00004542 00000000
+phy1 240 00000000 00004644 00000000 00000000 00004240 00000000 00000000 00001513
+phy2 000 570e5020 78c0002a 00144040 2b060000 18ff5000 00000000 0000f800 0300f00f
+phy2 020 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+phy2 040 00000000 00000000 00000000 00000000 00000000 -------- 00000000 00000000
+phy2 060 00000000 -------- -------- 00000000 00000000 00000000 00000000 00000000
+phy2 080 00000000 00000000 -------- -------- -------- 00000000 ee11dd22 bb447788
+phy2 0a0 000000aa 55aa55aa 55aa55aa 00000055 10100070 2f007a07 c1300000 161c40b0
+phy2 0c0 20400610 0434442c 00596596 40571000 0b000041 00000000 00000000 --------
+phy2 0e0 00000000 00000000 00000000 00000000 00007575 00000000 00000000 00000202
+phy2 100 00001619 00000000 00000000 -------- 00000609 00000000 00000000 --------
+phy2 120 00002e31 00000000 00000000 -------- 00004145 00000000 00000000 --------
+phy2 140 00002f32 00000000 00000000 -------- 00005358 00000000 00000000 --------
+phy2 160 00004145 00000000 00000000 -------- 00000100 00000000 00000000 --------
+phy2 180 00002827 00000000 00000000 -------- 00001614 00000000 00000000 00001413
+phy2 1a0 00000000 00000000 00001516 00000000 00000000 00001914 00000000 00000000
+phy2 1c0 00001816 00000000 00000000 00001519 00000000 00000000 00001616 00000000
+phy2 1e0 00000000 00001a1d 00000000 00000000 0000434a 00000000 00000000 0000444b
+phy2 200 00000000 00000000 00004348 00000000 00000000 00004349 00000000 00000000
+phy2 220 00003e42 00000000 00000000 00004545 00000000 00000000 00004348 00000000
+phy2 240 00000000 00004445 00000000 00000000 00004145 00000000 00000000 00001614
+phy3 000 570e5020 78c0002a 00144040 2b060000 18ff5000 00000000 0000f800 0300f00f
+phy3 020 00000000 00000000 00000000 00000000 00000000 00000000 00000000 00000000
+phy3 040 00000000 00000000 00000000 00000000 00000000 -------- 00000000 00000000
+phy3 060 00000000 -------- -------- 00000000 00000000 00000000 00000000 00000000
+phy3 080 00000000 00000000 -------- -------- -------- 00000000 ee11dd22 bb447788
+phy3 0a0 000000aa 55aa55aa 55aa55aa 00000055 10100070 30007c07 c1300000 161c40b0
+phy3 0c0 20400610 0434442c 00596596 40571000 0b000041 00000000 00000000 --------
+phy3 0e0 00000000 00000000 00000000 00000000 00007676 00000000 00000000 00000202
+phy3 100 00001516 00000000 00000000 -------- 00000307 00000000 00000000 --------
+phy3 120 00002e2c 00000000 00000000 -------- 00004442 00000000 00000000 --------
+phy3 140 0000332d 00000000 00000000 -------- 00005657 00000000 00000000 --------
+phy3 160 00004442 00000000 00000000 -------- 00000000 00000000 00000000 --------
+phy3 180 00002426 00000000 00000000 -------- 00001517 00000000 00000000 00001213
+phy3 1a0 00000000 00000000 00001818 00000000 00000000 00001415 00000000 00000000
+phy3 1c0 00001617 00000000 00000000 00001516 00000000 00000000 00001618 00000000
+phy3 1e0 00000000 00001717 00000000 00000000 00004846 00000000 00000000 00004949
+phy3 200 00000000 00000000 00004645 00000000 00000000 00004949 00000000 00000000
+phy3 220 00004545 00000000 00000000 00004947 00000000 00000000 00004746 00000000
+phy3 240 00000000 00004748 00000000 00000000 00004440 00000000 00000000 00001517
+vref0 00001616 vtmon a0850060
+vref1 00001616 vtmon a0850060
+vref2 00001616 vtmon a0850060
+vref3 00001616 vtmon a0850060
+40000000-13e7fefff : System RAM
+
+### 18:55
+$ miflab sweep 1552 1808
+== miflab sweep, 2026-12-25 18:54:53
+The screen goes dark for about a minute. Leave the phone alone.
+One test: 6 MB in 42 ms. Next: each delay further from the middle, a and b mark the first wrong data.
+1552 MHz at 900.0 mV
+  timing as it is: 0 of 20 tests wrong, 113 MB (lane a 0, b 0, lines 0000, beats 0000, 0 wrong in RAM), delay line 67
+  write delay
+    ch0 up 2 4 6 8 10 12 14 16a 18b   down 2 4 6 8 10 12 14a 16b
+    ch1 up 2 4 6 8 10 12 14b 16a   down 2 4 6 8 10 12 14b 16a
+    ch2 up 2 4 6 8 10 12ab   down 2 4 6 8 10 12b 14 16a
+    ch3 up 2 4 6 8 10 12 14 16ab   down 2 4 6 8 10 12 14a 16b
+    ch0a -12..+14 middle +1.0 (lines ff 05) ch0b -14..+16 middle +1.0 (lines ff ff)
+    ch1a -14..+14 middle +0.0 (lines ff ff) ch1b -12..+12 middle +0.0 (lines 20 02)
+    ch2a -14..+10 middle -2.0 (lines ff 44) ch2b -10..+10 middle +0.0 (lines 20 ff)
+    ch3a -12..+14 middle +1.0 (lines ff ff) ch3b -14..+14 middle +0.0 (lines 42 ff)
+  read delay
+    ch0 up 2 4 6 8 10 12 14 16 18 20a 22b   down 2 4 6 8 10 12 14a 16 18b
+    ch1 up 2 4 6 8 10 12 14 16 18a 20b   down 2 4 6 8 10 12b 14a
+    ch2 up 2 4 6 8 10 12 14 16 18 20ab   down 2 4 6 8 10 12 14ab
+    ch3 up 2 4 6 8 10 12 14 16 18b 20a   down 2 4 6 8 10 12a 14b
+    ch0a -12..+18 middle +3.0 (lines 42 ff) ch0b -16..+20 middle +2.0 (lines 91 ff)
+    ch1a -12..+16 middle +2.0 (lines 20 ff) ch1b -10..+18 middle +4.0 (lines 02 ff)
+    ch2a -12..+18 middle +3.0 (lines 40 ff) ch2b -12..+18 middle +3.0 (lines 66 ff)
+    ch3a -10..+18 middle +4.0 (lines 02 08) ch3b -12..+16 middle +2.0 (lines 0a 08)
+  read voltage
+    ch0 up 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21   down 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    ch1 up 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21   down 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    ch2 up 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21   down 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    ch3 up 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21   down 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21
+    ch0a -21..+21 middle +0.0 (lines 00 00) ch0b -21..+21 middle +0.0 (lines 00 00)
+    ch1a -21..+21 middle +0.0 (lines 00 00) ch1b -21..+21 middle +0.0 (lines 00 00)
+    ch2a -21..+21 middle +0.0 (lines 00 00) ch2b -21..+21 middle +0.0 (lines 00 00)
+    ch3a -21..+21 middle +0.0 (lines 00 00) ch3b -21..+21 middle +0.0 (lines 00 00)
+1808 MHz at 900.0 mV
+  timing as it is: 0 of 20 tests wrong, 105 MB (lane a 0, b 0, lines 0000, beats 0000, 0 wrong in RAM), delay line 57
+  write delay
+    ch0 up 2 4 6 8 10 12 14 16a 18b   down 2 4 6a 8b
+    ch1 up 2 4 6 8 10 12 14 16b 18a   down 2 4b 6a
+    ch2 up 2 4 6 8 10 12 14b 16a   down 2 4b 6a
+    ch3 up 2 4 6 8 10 12 14 16a 18b   down 2 4 6ab
+    ch0a -4..+14 middle +5.0 (lines ff 15) ch0b -6..+16 middle +5.0 (lines ef ff)
+    ch1a -4..+16 middle +6.0 (lines e7 f7) ch1b -2..+14 middle +6.0 (lines ff 3a)
+    ch2a -4..+14 middle +5.0 (lines ff 14) ch2b -2..+12 middle +5.0 (lines f6 ff)
+    ch3a -4..+14 middle +5.0 (lines ff 14) ch3b -4..+16 middle +6.0 (lines 62 ff)
+  read delay
+    ch0 up 2 4 6 8 10 12 14 16a 18b   down 2 4 6 8 10a 12 14b
+    ch1 up 2 4 6 8 10 12 14a 16 18b   down 2 4 6 8b 10a
+    ch2 up 2 4 6 8 10 12 14 16ab   down 2 4 6 8 10ab
+    ch3 up 2 4 6 8 10 12 14 16ab   down 2 4 6 8a 10b
+    ch0a -8..+14 middle +3.0 (lines 42 ff) ch0b -12..+16 middle +2.0 (lines 90 1f)
+    ch1a -8..+12 middle +2.0 (lines ff ff) ch1b -6..+16 middle +5.0 (lines 02 ff)
+    ch2a -8..+14 middle +3.0 (lines 50 22) ch2b -8..+14 middle +3.0 (lines ff 60)
+    ch3a -6..+14 middle +4.0 (lines 02 08) ch3b -8..+14 middle +3.0 (lines 0a ff)
+Back at stock.
+
+### 19:02
+$ miflab tune 1744 2000
+== miflab tune, 2026-12-25 19:00:59
+Turn the screen off with the power button and leave the phone alone for some minutes.
+Per lane: delay / room on each side in steps. Channels 0 to 3, two lanes each.
+1744 MHz  (untuned: clean)
+    write  +3/11 +3/12  +4/11 +4/11  +5/11 +4/8  +4/11 +4/11
+    read   +3/13 +2/15  +1/11 +4/12  +3/13 +4/12  +4/12 +3/12
+1776 MHz  (untuned: clean)
+    write  +6/10 +5/11  +5/10 +5/9  +5/10 +5/8  +6/10 +5/11
+    read   +3/12 +2/15  +1/10 +4/11  +4/12 +4/12  +4/12 +3/11
+1808 MHz  (untuned: clean)
+    write  +5/10 +5/10  +5/10 +5/9  +5/9 +5/8  +6/9 +6/10
+    read   +3/12 +2/13  +2/10 +4/10  +4/11 +4/11  +4/11 +3/11
+1840 MHz  (untuned: clean)
+    write  +7/10 +6/10  +6/10 +6/8  +6/9 +6/6  +6/9 +6/9
+    read   +3/11 +2/13  +2/10 +4/10  +4/11 +4/11  +4/11 +3/11
+1872 MHz  (untuned: wrong data)
+    write  +7/9 +7/10  +7/9 +8/8  +7/9 +7/7  +8/9 +8/10
+    read   +4/11 +2/13  +2/9 +4/10  +4/10 +4/11  +4/11 +3/10
+1904 MHz  (untuned: wrong data)
+    write  +8/9 +7/10  +7/10 +7/10  +7/8 +7/6  +8/9 +8/9
+    read   +3/11 +2/13  +2/9 +5/10  +4/10 +4/10  +4/10 +3/10
+1936 MHz  (untuned: wrong data)
+    write  +10/8 +9/9  +8/8 +8/8  +8/9 +7/6  +9/8 +8/10
+    read   +3/10 +2/12  +2/8 +5/9  +4/10 +4/10  +4/10 +3/10
+1968 MHz  Stopped: Try again (-11)
+
+### 19:10
+$ miflab climb 1808 1936 900
+== miflab climb, 2026-12-25 19:04:57
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.60  write 15.36  copy 10.09 GB/s  latency 246.6 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 80 GB, hottest sensor 56 C, battery 25.1 C, RAM heat level 3 (limit 5)
+1808 MHz at 900.00 mV, tuned delays
+  PLL 1808 MHz, counted 1808.0 MHz (DDR 3616), VDD_MIF 900.00 mV
+  read 18.33 (+4.2%)  write 15.60 (+1.6%)  copy 11.32 GB/s (+12.1%)  latency 258.3 ns (+4.8%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 328 GB, hottest sensor 63 C, battery 24.8 C, RAM heat level 3 (limit 5)
+  PASSED
+1824 MHz at 900.00 mV, tuned delays
+  PLL 1824 MHz, counted 1824.0 MHz (DDR 3648), VDD_MIF 900.00 mV
+  read 18.37 (+4.4%)  write 15.61 (+1.7%)  copy 11.38 GB/s (+12.8%)  latency 257.5 ns (+4.4%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 328 GB, hottest sensor 64 C, battery 25.1 C, RAM heat level 4 (limit 5)
+  PASSED
+1840 MHz at 900.00 mV, tuned delays
+  PLL 1840 MHz, counted 1840.0 MHz (DDR 3680), VDD_MIF 900.00 mV
+  read 18.42 (+4.7%)  write 15.62 (+1.7%)  copy 11.49 GB/s (+13.9%)  latency 250.6 ns (+1.6%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 328 GB, hottest sensor 65 C, battery 25.6 C, RAM heat level 4 (limit 5)
+  PASSED
+1856 MHz at 900.00 mV, tuned delays
+  PLL 1856 MHz, counted 1856.0 MHz (DDR 3712), VDD_MIF 900.00 mV
+  read 18.43 (+4.7%)  write 15.62 (+1.7%)  copy 11.58 GB/s (+14.7%)  latency 250.6 ns (+1.6%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 331 GB, hottest sensor 65 C, battery 26.0 C, RAM heat level 4 (limit 5)
+  PASSED
+1872 MHz at 900.00 mV, tuned delays
+  PLL 1872 MHz, counted 1872.0 MHz (DDR 3744), VDD_MIF 900.00 mV
+  read 18.48 (+5.0%)  write 15.62 (+1.7%)  copy 11.67 GB/s (+15.6%)  latency 252.2 ns (+2.3%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 331 GB, hottest sensor 66 C, battery 26.8 C, RAM heat level 4 (limit 5)
+  PASSED
+1888 MHz at 900.00 mV, tuned delays
+  PLL 1888 MHz, counted 1888.0 MHz (DDR 3776), VDD_MIF 900.00 mV
+  read 18.54 (+5.4%)  write 15.66 (+2.0%)  copy 11.77 GB/s (+16.6%)  latency 249.4 ns (+1.2%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 331 GB, hottest sensor 65 C, battery 26.7 C, RAM heat level 4 (limit 5)
+  PASSED
+1904 MHz at 900.00 mV, tuned delays
+  PLL 1904 MHz, counted 1904.0 MHz (DDR 3808), VDD_MIF 900.00 mV
+  read 18.59 (+5.7%)  write 15.65 (+1.9%)  copy 11.88 GB/s (+17.7%)  latency 254.7 ns (+3.3%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 332 GB, hottest sensor 65 C, battery 27.1 C, RAM heat level 4 (limit 5)
+  PASSED
+1920 MHz at 900.00 mV, tuned delays
+  PLL 1920 MHz, counted 1920.0 MHz (DDR 3840), VDD_MIF 900.00 mV
+  read 18.51 (+5.2%)  write 15.66 (+1.9%)  copy 11.91 GB/s (+18.0%)  latency 252.1 ns (+2.2%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 332 GB, hottest sensor 65 C, battery 27.4 C, RAM heat level 4 (limit 5)
+  PASSED
+1936 MHz at 900.00 mV, tuned delays
+  WRONG DATA (GPU) block 9292c wanted 1e052c1f 7fcc765d e195c053 435ffb94 got 1a05281f 7bcc725d e195c053 435fff94 (1 blocks)
+  PLL 1936 MHz, counted 1936.0 MHz (DDR 3872), VDD_MIF 900.00 mV
+  read 18.60 (+5.7%)  write 15.67 (+2.0%)  copy 12.01 GB/s (+19.0%)  latency 262.6 ns (+6.5%)
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 196 GB, hottest sensor 65 C, battery 27.6 C, RAM heat level 4 (limit 5)
+  FAILED: the memory returned wrong data. Restart the phone before using it.
+Back at stock.
+
+### 19:26
+$ miflab levers 1936 2064
+== miflab levers, 2026-12-25 19:25:17
+Turn the screen off with the power button and leave the phone alone for some minutes.
+BUCK7, by Samsung's board file the RAM's own supply: 1100.00 mV
+1552 MHz with all three gives wrong data, so that setting is not right. Please send me this.
+Back at stock.
+$ cat /proc/inferno_shot
+err=0 warm=0 lane0=648 lane1=684 dq=ffff beat=ffff in_ram=43 reading=1 passes=6 us=44439 dll=2f006c07 disp=140000
+first pa=1157a0000 want=6f7f90806f7f9080 got=6f0390fc6f0390fc
+
+### 19:35
+$ miflab levers 1936 2064
+== miflab levers, 2026-12-25 19:34:55
+Turn the screen off with the power button and leave the phone alone for some minutes.
+BUCK7, by Samsung's board file the RAM's own supply: 1100.00 mV
+1552 MHz, controller 950 mV: clean
+1552 MHz, RAM 1150 mV: clean
+1552 MHz, as before: clean
+1552 MHz, both voltages: clean
+1936 MHz
+  both voltages         clean, 112 MB (write delay +0)
+  as before             clean, 113 MB (write delay +0)
+  RAM 1150 mV           clean, 110 MB (write delay +0)
+  controller 950 mV     clean, 110 MB (write delay +0)
+1968 MHz
+  both voltages         clean, 113 MB (write delay +0)
+  as before             clean, 110 MB (write delay +0)
+  RAM 1150 mV           clean, 110 MB (write delay +0)
+  controller 950 mV     clean, 98 MB (write delay +0)
+2000 MHz
+  both voltages         clean, 111 MB (write delay +0)
+  as before             clean, 110 MB (write delay +0)
+  RAM 1150 mV           clean, 83 MB (write delay +0)
+  controller 950 mV     clean, 112 MB (write delay +0)
+2032 MHz
+  both voltages
+[the phone froze here]
+
+### 19:39
+$ miflab climb 1936 2000 950 ram=1150
+== miflab climb, 2026-12-25 19:38:40
+Read latency 32, RAM supply 1150.00 mV
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.72  write 15.25  copy 10.09 GB/s  latency 240.0 ns
+  (GPU at 544 MHz plus the big cores)
+  0 wrong in 80 GB, hottest sensor 52 C, battery 22.9 C, RAM heat level 3 (limit 5)
+1936 MHz at 950.00 mV, tuned delays
+  WRONG DATA (GPU) block 290bd4 wanted a10f5c93 02d99d8d 64a1d8af c669074d got a10f5c93 02d99d8d 64a158af c669074d (2 blocks)
+  PLL 1936 MHz, counted 1936.0 MHz (DDR 3872), VDD_MIF 950.00 mV
+  read 18.87 (+6.5%)  write 15.75 (+3.2%)  copy 12.14 GB/s (+20.4%)  latency 238.5 ns (-0.6%)
+  (GPU at 772 MHz plus the big cores)
+  2 wrong in 9 GB, hottest sensor 53 C, battery 22.9 C, RAM heat level 3 (limit 5)
+  FAILED: the memory returned wrong data. Restart the phone before using it.
+Back at stock.
+
+### 19:41
+$ miflab rltest
+== miflab rltest, 2026-12-25 19:40:47
+Turn the screen off with the power button and leave the phone alone for some minutes.
+Of 1000 words read: too late / too early / otherwise wrong, for lane a and b.
+ 0 Samsung's 32          CLEAN
+ 1 28, same rule         6 of 6 wrong, a 44.6/20.3/903.4 b 18.4/7.9/970.2
+ 2 36, as last time      6 of 6 wrong, a 35.1/146.9/714.1 b 13.8/61.4/891.6
+ 3 36, fetch 4
+[the phone switched itself off here]
+
+### 19:43
+[miflab base, right after the power-off in rltest]
+== miflab base, 2026-12-25 19:43:12
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  WRONG DATA (GPU) block 261a72 wanted 75e57386 141d39c4 b255ef06 508ca478 got 75e57386 141d39c4 b245ef06 508ca478 (1 blocks)
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.71  write 15.40  copy 10.03 GB/s  latency 258.6 ns
+  (GPU at 700 MHz plus the big cores)
+  1 wrong in 3 GB, hottest sensor 51 C, battery 23.7 C, RAM heat level 2 (limit 5)
+Back at stock.
+
+### 19:46
+$ cat /proc/inferno_mif
+step=0 running=0 held=0 devfreq_khz=635000 hops=0
+pll_con=a27b0621 p=6 m=635 s=1 lock=1 pll_khz=635000 sel=00111100 stat=00001100
+ch0=0f 1d2442c8 2322a310 1c1f0233 00002002 con0=c1300000 con3=001a227b
+ch1=0f 1d2442c8 2322a310 1c1f0233 00002002 con0=c1300000 con3=001a227b
+ch2=0f 1d2442c8 2322a310 1c1f0233 00002002 con0=c1300000 con3=001a227b
+ch3=0f 1d2442c8 2322a310 1c1f0233 00002002 con0=c1300000 con3=001a227b
+vdd_mif_uv=693750 asked_uv=700000 undervolt_uv=0
+vdd_mem_uv=1100000 vdd_mem_stock_uv=1100000 rl=32
+gpu_rule=on heat_rule=stock heat_level=1
+lanes=0000/0000 0000/0000 0000/0000 0000/0000
+dll=10100070/2e80b007 10100070/2e00b007 10100070/2f80b107 10100070/3000b207
+counted_khz=158746 158746 208998 256500 256500 256497 256497 256499
+$ miflab base
+== miflab base, 2026-12-25 19:45:43
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.60  write 15.18  copy 10.07 GB/s  latency 250.2 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 312 GB, hottest sensor 65 C, battery 24.9 C, RAM heat level 4 (limit 5)
+Back at stock.
+
+### 19:52
+[miflab climb 1904 2000 900 ram=1150 (the first lines were not copied)]
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.11  write 15.60  copy 10.08 GB/s  latency 268.3 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 83 GB, hottest sensor 51 C, battery 24.0 C, RAM heat level 3 (limit 5)
+1904 MHz at 900.00 mV, tuned delays
+  WRONG DATA (GPU) block 298d64 wanted 70de56dd 0f162f3d ad4cf059 4b85b379 got 70de56dd 0f162f3d ad4cd059 4b85b379 (1 blocks)
+  PLL 1904 MHz, counted 1904.0 MHz (DDR 3808), VDD_MIF 900.00 mV
+  read 19.14 (+5.7%)  write 15.90 (+1.9%)  copy 11.93 GB/s (+18.4%)  latency 272.2 ns (+1.5%)
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 67 GB, hottest sensor 56 C, battery 23.8 C, RAM heat level 3 (limit 5)
+  FAILED: the memory returned wrong data. Restart the phone before using it.
+Back at stock.
+
+### 19:56
+$ miflab climb 1872 1936 900
+== miflab climb, 2026-12-25 19:54:33
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.29  write 15.68  copy 9.95 GB/s  latency 258.5 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 83 GB, hottest sensor 51 C, battery 23.6 C, RAM heat level 3 (limit 5)
+1872 MHz at 900.00 mV, tuned delays
+  PLL 1872 MHz, counted 1872.0 MHz (DDR 3744), VDD_MIF 900.00 mV
+  read 19.22 (+5.1%)  write 15.96 (+1.8%)  copy 11.60 GB/s (+16.6%)  latency 260.2 ns (+0.7%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 337 GB, hottest sensor 61 C, battery 23.5 C, RAM heat level 3 (limit 5)
+  PASSED
+1888 MHz at 900.00 mV, tuned delays
+  PLL 1888 MHz, counted 1888.0 MHz (DDR 3776), VDD_MIF 900.00 mV
+  read 19.27 (+5.3%)  write 15.96 (+1.8%)  copy 11.68 GB/s (+17.4%)  latency 255.2 ns (-1.3%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 337 GB, hottest sensor 62 C, battery 23.8 C, RAM heat level 3 (limit 5)
+  PASSED
+1904 MHz at 900.00 mV, tuned delays
+  PLL 1904 MHz, counted 1904.0 MHz (DDR 3808), VDD_MIF 900.00 mV
+  read 19.27 (+5.3%)  write 15.96 (+1.8%)  copy 11.79 GB/s (+18.5%)  latency 240.5 ns (-7.0%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 340 GB, hottest sensor 64 C, battery 24.2 C, RAM heat level 3 (limit 5)
+  PASSED
+1920 MHz at 900.00 mV, tuned delays
+  WRONG DATA core 3 offset 4a8e88 wanted b6db40ba6984e85f got b6db40ba6984685f (1 words)
+  PLL 1920 MHz, counted 1920.0 MHz (DDR 3840), VDD_MIF 900.00 mV
+  read 19.28 (+5.4%)  write 15.96 (+1.8%)  copy 11.84 GB/s (+19.0%)  latency 259.8 ns (+0.5%)
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 9 GB, hottest sensor 56 C, battery 24.8 C, RAM heat level 3 (limit 5)
+  FAILED: the memory returned wrong data. Restart the phone before using it.
+Back at stock.
+
+### 20:00
+$ miflab hop 1856 900 5
+== miflab hop, 2026-12-25 19:58:04
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.31  write 15.69  copy 9.90 GB/s  latency 262.4 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 318 GB, hottest sensor 59 C, battery 24.7 C, RAM heat level 3 (limit 5)
+Switching at stock first, for comparison
+  30 s: 14550 round trips, nothing wrong, 58 C
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.22  write 15.68  copy 9.83 GB/s  latency 262.9 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 541 GB, hottest sensor 59 C, battery 25.3 C, RAM heat level 3 (limit 5)
+  29650 round trips down to 543 MHz or higher
+1856 MHz at 900.00 mV, tuned delays
+  WRONG DATA (GPU) block 323c50 wanted b2439ec0 507ad302 eeb030c4 8ce87e8a got b2439ec0 107ad302 eeb030c4 8ce87e8a (6 blocks)
+  WRONG DATA core 3 offset 2bc17c0 wanted a8a8faae1ccfa9dd got 88a8faae1ccfa9dd (1 words)
+  PLL 1856 MHz, counted 1856.0 MHz (DDR 3712), VDD_MIF 900.00 mV
+  read 19.19 (+5.3%)  write 15.94 (+1.7%)  copy 11.42 GB/s (+16.2%)  latency 255.4 ns (-2.9%)
+  (GPU at 772 MHz plus the big cores)
+  7 wrong in 2 GB, hottest sensor 56 C, battery 25.3 C, RAM heat level 3 (limit 5)
+  100 round trips down to 543 MHz or higher
+  FAILED: the memory returned wrong data. Turn the phone fully off for a minute before using it.
+Back at stock.
+
+### 20:16
+$ miflab hop 1856 900 5
+== miflab hop, 2026-12-25 20:10:19
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.30  write 15.68  copy 10.00 GB/s  latency 261.9 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 318 GB, hottest sensor 56 C, battery 22.7 C, RAM heat level 3 (limit 5)
+Switching at stock first, for comparison
+  30 s: 14850 round trips, nothing wrong, 53 C
+  60 s: 29250 round trips, nothing wrong, 56 C
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.26  write 15.68  copy 9.95 GB/s  latency 253.5 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 528 GB, hottest sensor 56 C, battery 23.4 C, RAM heat level 3 (limit 5)
+  29350 round trips down to 543 MHz or higher
+Without switching first
+1856 MHz at 900.00 mV, tuned delays
+  PLL 1856 MHz, counted 1856.0 MHz (DDR 3712), VDD_MIF 900.00 mV
+  read 19.13 (+4.8%)  write 15.92 (+1.5%)  copy 11.52 GB/s (+15.8%)  latency 261.4 ns (+3.1%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 503 GB, hottest sensor 64 C, battery 23.7 C, RAM heat level 3 (limit 5)
+  PASSED
+Now switching
+ [cooling down, 51 C now, goes on at 50 C]
+1856 MHz at 900.00 mV, tuned delays
+  30 s: 14000 round trips, nothing wrong, 58 C
+  60 s: 27850 round trips, nothing wrong, 59 C
+  90 s: 41850 round trips, nothing wrong, 60 C
+  120 s: 55900 round trips, nothing wrong, 60 C
+  150 s: 69850 round trips, nothing wrong, 60 C
+  180 s: 83750 round trips, nothing wrong, 61 C
+[stopped by hand]
+
+### 20:25
+$ miflab quiet
+== miflab quiet, 2026-12-25 20:23:52
+The screen goes off now. Leave the phone alone until this is done.
+   0.0 s: on: aud modem_phy | others silent (others 0.0 KB in 0 of 400 slices, CPU side 0.0 KB, disk 0)
+   0.7 s: on: aud disp g3d vpp modem_phy | others used the RAM (others 718.2 KB in 71 of 400 slices, CPU side 0.0 KB, disk 0)
+   1.4 s: on: aud modem_phy | others silent (others 0.0 KB in 0 of 400 slices, CPU side 0.1 KB, disk 0)
+   1.8 s: on: aud modem_phy | others used the RAM (others 12.2 KB in 400 of 400 slices, CPU side 0.0 KB, disk 0)
+   4.9 s: on: aud modem_phy | others silent (others 0.0 KB in 0 of 400 slices, CPU side 0.2 KB, disk 0)
+  168 looks of 20 ms: 0 completely silent, longest row 0, most by others 718.2 KB. mif test running
+
+### 20:31
+$ miflab hop 1872 900 5
+== miflab hop, 2026-12-25 20:25:24
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.79  write 15.46  copy 10.16 GB/s  latency 251.3 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 310 GB, hottest sensor 58 C, battery 24.8 C, RAM heat level 3 (limit 5)
+Switching at stock first, for comparison
+  30 s: 14050 round trips, nothing wrong, 57 C
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.78  write 15.43  copy 10.10 GB/s  latency 236.9 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 512 GB, hottest sensor 58 C, battery 25.3 C, RAM heat level 3 (limit 5)
+  28300 round trips down to 543 MHz or higher
+Without switching first
+1872 MHz at 900.00 mV, tuned delays
+  PLL 1872 MHz, counted 1872.0 MHz (DDR 3744), VDD_MIF 900.00 mV
+  read 18.70 (+5.2%)  write 15.72 (+1.9%)  copy 11.73 GB/s (+16.2%)  latency 247.7 ns (+4.6%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 496 GB, hottest sensor 65 C, battery 25.7 C, RAM heat level 4 (limit 5)
+  PASSED
+Now switching
+ [cooling down, 52 C now, goes on at 50 C]
+1872 MHz at 900.00 mV, tuned delays
+  30 s: 14000 round trips, nothing wrong, 60 C
+  60 s: 27850 round trips, nothing wrong, 61 C
+  90 s: 41800 round trips, nothing wrong, 61 C
+  120 s: 55700 round trips, nothing wrong, 61 C
+  150 s: 69650 round trips, nothing wrong, 61 C
+  180 s: 83600 round trips, nothing wrong, 61 C
+[stopped by hand]
+
+### 20:32
+$ head -n 2 /proc/inferno_mif
+step=0 running=0 held=0 devfreq_khz=1026000 hops=125900
+pll_con=a0ab0220 p=2 m=171 s=0 lock=1 pll_khz=1026000 sel=00111100 stat=00001100
+
+### 20:46
+$ miflab lines 1920
+== miflab lines, 2026-12-25 20:45:32
+Turn the screen off with the power button and leave the phone alone for some minutes.
+The screen is off. Waiting until nothing but the CPUs uses the RAM.
+1920 MHz at 900.0 mV with the saved delays: clean
+Steps of room per line, down/up. Lines 0 to 7 are lane a, 8 to 15 lane b.
+  write ch0  11/7 11/10 11/8 11/10 11/9 11/9 11/8 11/10 | 13/11 11/11 13/12 13/11 13/9 13/11 13/11 13/12
+  write ch1  10/12 10/12 10/12 10/13 10/9 10/11 10/9 10/13 | 10/9 10/8 10/9 9/10 10/8 9/9 9/11 10/11
+  write ch2  9/11 9/10 9/9 9/10 9/10 9/10 9/10 9/10 | 9/8 6/7 5/7 7/7 7/7 5/8 5/7 5/7
+[the phone froze here, at channel 3]
+
+### 20:52
+$ miflab nudge w2b+1 w0a-2 w0b-1
+== miflab nudge, 2026-12-25 20:50:27
+Saved. Write delays at 1936 MHz now: 0a +8 0b +8 1a +8 1b +8 2a +8 2b +8 3a +9 3b +8
+$ miflab climb 1904 1984 900
+== miflab climb, 2026-12-25 20:50:41
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.73  write 15.45  copy 10.17 GB/s  latency 250.1 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 80 GB, hottest sensor 50 C, battery 23.6 C, RAM heat level 2 (limit 5)
+1904 MHz at 900.00 mV, tuned delays
+  PLL 1904 MHz, counted 1904.0 MHz (DDR 3808), VDD_MIF 900.00 mV
+  read 18.81 (+6.0%)  write 15.75 (+1.9%)  copy 11.93 GB/s (+17.3%)  latency 250.6 ns (+0.2%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 335 GB, hottest sensor 60 C, battery 23.5 C, RAM heat level 3 (limit 5)
+  PASSED
+1920 MHz at 900.00 mV, tuned delays
+  PLL 1920 MHz, counted 1920.0 MHz (DDR 3840), VDD_MIF 900.00 mV
+  read 18.77 (+5.9%)  write 15.74 (+1.9%)  copy 12.01 GB/s (+18.1%)  latency 244.7 ns (-2.2%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 335 GB, hottest sensor 62 C, battery 23.7 C, RAM heat level 3 (limit 5)
+  PASSED
+ [cooling down, 51 C now, goes on at 50 C]
+1936 MHz at 900.00 mV, tuned delays
+  WRONG DATA (GPU) block 2876c8 wanted a1d178a2 039bb386 6563e4a6 c72b2642 got a1d178a2 039bb386 656364a6 c72b2642 (1 blocks)
+  PLL 1936 MHz, counted 1936.0 MHz (DDR 3872), VDD_MIF 900.00 mV
+  read 18.82 (+6.1%)  write 15.75 (+2.0%)  copy 12.11 GB/s (+19.1%)  latency 239.5 ns (-4.3%)
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 23 GB, hottest sensor 57 C, battery 24.3 C, RAM heat level 3 (limit 5)
+  FAILED: the memory returned wrong data. Turn the phone fully off for a minute before using it.
+Back at stock.
+
+### 20:54
+$ miflab climb 1920 1984 950
+== miflab climb, 2026-12-25 20:53:32
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  WRONG DATA (GPU) block bdf72 wanted b2c20874 50fa4656 ef33bf30 8d68c1d6 got b2c20874 50fa4656 ef23bf30 8d68c1d6 (1 blocks)
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.07  write 15.60  copy 10.17 GB/s  latency 246.9 ns
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 17 GB, hottest sensor 49 C, battery 24.6 C, RAM heat level 2 (limit 5)
+Back at stock.
+
+### 20:59
+$ miflab base
+== miflab base, 2026-12-25 20:59:07
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.49  write 15.14  copy 9.93 GB/s  latency 246.8 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 312 GB, hottest sensor 64 C, battery 24.0 C, RAM heat level 4 (limit 5)
+Back at stock.
+
+### 21:01
+$ miflab vref
+== miflab vref, 2026-12-25 21:01:44
+Write reference of the RAM chips, in % of their supply: 16.4 (10) / 16.4 (10)   16.4 (10) / 16.4 (10)   16.4 (10) / 16.4 (10)   16.4 (10) / 16.4 (10)
+
+### 21:02
+$ miflab climb 1920 1984 950
+== miflab climb, 2026-12-25 21:02:16
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  WRONG DATA (GPU) block 2c1972 wanted f0e99e54 8f1ee70a 2d572848 cb8f7b8a got f0e99e54 8f1ee70a 2d472848 cb8f7b8a (1 blocks)
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.88  write 15.50  copy 10.19 GB/s  latency 279.3 ns
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 7 GB, hottest sensor 46 C, battery 24.5 C, RAM heat level 2 (limit 5)
+Back at stock.
+
+### 21:18
+$ miflab cells
+== miflab cells, 2026-12-25 21:14:04
+Watching 1632 MB of RAM at stock speed
+Samsung's refresh: RAM heat level 1, refresh a quarter of normal
+  done, heat level 2, refresh half of normal
+Normal refresh: RAM heat level 2, refresh normal
+  done, heat level 2, refresh normal
+No weak cell in this part of the RAM.
+Back at stock.
+$ miflab cells
+== miflab cells, 2026-12-25 21:16:14
+Watching 1632 MB of RAM at stock speed
+Samsung's refresh: RAM heat level 1, refresh a quarter of normal
+  round 1: 1 wrong
+  done, heat level 2, refresh half of normal
+Normal refresh: RAM heat level 2, refresh normal
+  done, heat level 2, refresh normal
+WEAK CELL at 0859e172a (page+72a) bit 4, 1 became 0: 1 times with Samsung's refresh, 0 with normal
+Back at stock.
+
+### 21:30
+$ miflab cell 859e172a
+== miflab cell, 2026-12-25 21:24:48
+Watching the cell at 0859e172a, half a minute each way, 5 times
+  Samsung's,        heat level 1, refresh a quarter of normal: 0 lost
+  normal,           heat level 1, refresh normal: 0 lost
+  Samsung's,        heat level 1, refresh a quarter of normal: 0 lost
+  normal,           heat level 1, refresh normal: 0 lost
+  Samsung's,        heat level 1, refresh a quarter of normal: 0 lost
+  normal,           heat level 1, refresh normal: 0 lost
+  Samsung's,        heat level 1, refresh a quarter of normal: 0 lost
+  normal,           heat level 1, refresh normal: 0 lost
+  Samsung's,        heat level 1, refresh a quarter of normal: 0 lost
+  normal,           heat level 1, refresh normal: 0 lost
+Samsung's refresh: 0 lost in 150 s. Normal refresh: 0 lost in 150 s.
+Back at stock.
+
+### 21:39
+$ miflab cell 859e172a
+== miflab cell, 2026-12-25 21:33:46
+Watching the cell at 0859e172a, 29 MB around it kept busy, half a minute each way, 5 times
+  Samsung's, heat level 1, refresh a quarter of normal: 0 lost
+  normal,    heat level 2, refresh normal: 0 lost
+  Samsung's, heat level 2, refresh half of normal: 0 lost
+  normal,    heat level 2, refresh normal: 0 lost
+  Samsung's, heat level 3, refresh half of normal: 0 lost
+  normal,    heat level 3, refresh normal: 0 lost
+  Samsung's, heat level 3, refresh normal: 0 lost
+  normal,    heat level 3, refresh normal: 0 lost
+  Samsung's, heat level 3, refresh normal: 0 lost
+  normal,    heat level 3, refresh normal: 0 lost
+Samsung's refresh: 0 lost in 150 s. Normal refresh: 0 lost in 150 s.
+Samsung's refresh was really slower in 3 of 5 turns, the phone was too warm in the others.
+Back at stock.
+
+### 21:42
+$ miflab climb 1920 1984 950
+== miflab climb, 2026-12-25 21:41:06
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.46  write 15.77  copy 9.82 GB/s  latency 250.4 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 83 GB, hottest sensor 53 C, battery 25.0 C, RAM heat level 3 (limit 5)
+1920 MHz at 950.00 mV, tuned delays
+  PLL 1920 MHz, counted 1920.0 MHz (DDR 3840), VDD_MIF 950.00 mV
+  read 19.48 (+5.5%)  write 16.05 (+1.8%)  copy 11.77 GB/s (+19.8%)  latency 247.0 ns (-1.4%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 340 GB, hottest sensor 63 C, battery 24.5 C, RAM heat level 3 (limit 5)
+  PASSED
+ [cooling down, 50 C now, goes on at 50 C]
+1936 MHz at 950.00 mV, tuned delays
+  WRONG DATA (GPU) block 22054 wanted a11e0404 02e6ba24 64aef0c4 c6783fbc got a11e0404 02e6ba24 64ae70c4 c6783fbc (1 blocks)
+  PLL 1936 MHz, counted 1936.0 MHz (DDR 3872), VDD_MIF 950.00 mV
+  read 19.48 (+5.5%)  write 16.05 (+1.7%)  copy 11.86 GB/s (+20.8%)  latency 247.6 ns (-1.1%)
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 300 GB, hottest sensor 64 C, battery 24.8 C, RAM heat level 4 (limit 5)
+  FAILED: the memory returned wrong data. Turn the phone fully off for a minute before using it.
+Back at stock.
+
+### 21:44
+$ miflab try 1936 950 vref2=-3
+== miflab try, 2026-12-25 21:43:24
+Write reference of channel 2 moved by -1.2 % during the steps.
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.45  write 15.76  copy 9.80 GB/s  latency 250.1 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 83 GB, hottest sensor 56 C, battery 25.2 C, RAM heat level 3 (limit 5)
+1936 MHz at 950.00 mV, tuned delays
+  Write reference of the RAM chips, in % of their supply: 16.4 (10) / 16.4 (10)   16.4 (10) / 16.4 (10)   15.2 (0d) / 15.2 (0d)   16.4 (10) / 16.4 (10)
+  WRONG DATA (GPU) block 2d3da6 wanted 8e400f00 2c78d5c2 cab19384 68e7515a got 8e408f00 2c78d5c2 cab19384 68e7515a (1 blocks)
+  PLL 1936 MHz, counted 1936.0 MHz (DDR 3872), VDD_MIF 950.00 mV
+  read 19.53 (+5.9%)  write 16.05 (+1.9%)  copy 11.79 GB/s (+20.3%)  latency 244.6 ns (-2.2%)
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 333 GB, hottest sensor 64 C, battery 25.1 C, RAM heat level 3 (limit 5)
+  FAILED: the memory returned wrong data. Turn the phone fully off for a minute before using it.
+Back at stock.
+
+### 21:50
+$ miflab shared
+== miflab shared, 2026-12-25 21:50:26
+Turn the screen off with the power button and leave the phone alone for some minutes.
+The screen is off. Waiting until nothing but the CPUs uses the RAM.
+One write delay for all lanes, 900.0 mV
+1744 MHz: 1 2 3 4 5 6 7 all clean
+1872 MHz: 7 wrong data. This field doesn't do the job.
+Back at stock.
+
+### 22:01
+[cat /data/local/tmp/miflab.tune: speed, write delay ch0a ch0b ch1a ... ch3b, read delay ch0a ... ch3b]
+1744 1 2 4 4 5 5 4 4 3 2 1 4 3 4 4 3
+1776 4 4 5 5 5 6 6 5 3 2 1 4 4 4 4 3
+1808 3 4 5 5 5 6 6 6 3 2 2 4 4 4 4 3
+1840 5 5 6 6 6 7 6 6 3 2 2 4 4 4 4 3
+1872 5 6 7 8 7 8 8 8 4 2 2 4 4 4 4 3
+1904 6 6 7 7 7 8 8 8 3 2 2 5 4 4 4 3
+1936 8 8 8 8 8 8 9 8 3 2 2 5 4 4 4 3
+
+### 22:03
+$ miflab hop 1872 900 10 shift=7
+== miflab hop, 2026-12-25 22:01:32
+Write delay +7 and read delay +3 for all lanes, tuned delays not used.
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.76  write 15.43  copy 10.05 GB/s  latency 249.9 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 310 GB, hottest sensor 56 C, battery 21.2 C, RAM heat level 3 (limit 5)
+Switching at stock first, for comparison
+  WRONG DATA (GPU) block 1f3f72 wanted f10c437a 52d5beba b49dfdfe 166422be got f10c437a 52d5beba b48dfdfe 166422be (1 blocks)
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 17.72  write 15.43  copy 10.06 GB/s  latency 250.3 ns
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 97 GB, hottest sensor 52 C, battery 21.3 C, RAM heat level 3 (limit 5)
+  5250 round trips down to 543 MHz or higher
+  FAILED at stock already (1), so it is not the overclock.
+Back at stock.
+
+### 22:05
+$ miflab hop 1872 900 10 shift=7
+== miflab hop, 2026-12-25 22:04:37
+Write delay +7 and read delay +3 for all lanes, tuned delays not used.
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.07  write 15.60  copy 10.04 GB/s  latency 247.2 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 317 GB, hottest sensor 55 C, battery 21.6 C, RAM heat level 3 (limit 5)
+Switching at stock first, for comparison
+  WRONG DATA (GPU) block 13c072 wanted efae648f 8de62e4f 2c1ef70f ca57bc4f got efae648f 8de62e4f 2c0ef70f ca57bc4f (1 blocks)
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.11  write 15.59  copy 10.09 GB/s  latency 246.0 ns
+  (GPU at 772 MHz plus the big cores)
+  1 wrong in 104 GB, hottest sensor 53 C, battery 22.0 C, RAM heat level 3 (limit 5)
+  5700 round trips down to 543 MHz or higher
+  FAILED at stock already (1), so it is not the overclock.
+Back at stock.
+
+### 22:11
+$ miflab hop 1872 900 10 shift=7
+== miflab hop, 2026-12-25 22:07:01
+Write delay +7 and read delay +3 for all lanes, tuned delays not used.
+Load: Mali-T760, 512 MB
+Stock 1552 MHz
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.10  write 15.61  copy 10.04 GB/s  latency 244.4 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 317 GB, hottest sensor 56 C, battery 22.2 C, RAM heat level 3 (limit 5)
+Switching at stock first, for comparison
+  30 s: 14250 round trips, nothing wrong, 53 C
+  60 s: 28400 round trips, nothing wrong, 55 C
+  PLL 1552 MHz, counted 1552.0 MHz (DDR 3104), VDD_MIF 837.50 mV
+  read 18.12  write 15.60  copy 10.09 GB/s  latency 251.9 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 510 GB, hottest sensor 56 C, battery 22.9 C, RAM heat level 3 (limit 5)
+  28500 round trips down to 543 MHz or higher
+Without switching first
+1872 MHz at 900.00 mV, shared delays
+  PLL 1872 MHz, counted 1872.0 MHz (DDR 3744), VDD_MIF 900.00 mV
+  read 18.99 (+4.8%)  write 15.88 (+1.8%)  copy 11.76 GB/s (+16.6%)  latency 250.1 ns (-0.7%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 503 GB, hottest sensor 64 C, battery 23.2 C, RAM heat level 3 (limit 5)
+  PASSED
+Now switching
+ [cooling down, 52 C now, goes on at 50 C]
+1872 MHz at 900.00 mV, shared delays
+  30 s: 13900 round trips, nothing wrong, 58 C
+  60 s: 28050 round trips, nothing wrong, 59 C
+  90 s: 41950 round trips, nothing wrong, 59 C
+  120 s: 55900 round trips, nothing wrong, 60 C
+[stopped by hand]
+
+### 22:25
+$ miflab kernel 10
+== miflab kernel, 2026-12-25 22:21:15
+Load: Mali-T760, 512 MB
+1552 MHz
+  the kernel says 1552 MHz, the copy speed shows if that is real
+  read 17.81  write 15.43  copy 10.15 GB/s  latency 252.0 ns
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 80 GB, hottest sensor 50 C, battery 23.0 C, RAM heat level 2 (limit 5)
+1872 MHz
+  the kernel says 1872 MHz, the copy speed shows if that is real
+  read 18.69 (+5.0%)  write 15.74 (+2.0%)  copy 11.78 GB/s (+16.1%)  latency 241.6 ns (-4.1%)
+  (GPU at 772 MHz plus the big cores)
+  0 wrong in 990 GB, hottest sensor 65 C, battery 23.2 C, RAM heat level 4 (limit 5)
+  PASSED
+ [cooling down, 52 C now, goes on at 50 C]
+1872 MHz, switching to Samsung's speeds and back, 10 minutes
+  30 s: 11589 round trips, nothing wrong, 60 C
+  60 s: 23221 round trips, nothing wrong, 60 C
+  90 s: 34868 round trips, nothing wrong, 61 C
+  120 s: 46434 round trips, nothing wrong, 61 C
+  150 s: 58009 round trips, nothing wrong, 61 C
+[stopped by hand]
+
+### 22:32
+[cat .../exynos7-devfreq-mif/max_freq, first start of the 1872 MHz kernel with the start script]
+1872000
+
+### 22:51
+$ uptime; ls -l /data/local/tmp/miflab.txt; grep -a -A 30 miflab.sleep /data/local/tmp/miflab.txt
+ 22:51:26 up 21 min,  0 users,  load average: 4.70, 3.11, 1.33
+== miflab sleep, 2026-12-25 22:32:12
+Goes on in the background for 15 minutes. Take the cable out, turn the screen off.
+Then plug it in again and run: miflab report
+1824 MB filled, RAM at 1872 MHz whenever the phone is awake.
+  6 s: slept 0 times, 0 s in all, 1 checks, 1 wrong, 52 C
+6 s, slept 0 times, 0 s in all, longest 0 s. 1 checks of 1824 MB, not at full speed at 0 of them.
+  WRONG at 0859e172a bit 4, was 1
+  FAILED: 1 wrong words.
