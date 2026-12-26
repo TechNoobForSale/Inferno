@@ -2,7 +2,35 @@
 
 Written on 26 December 2026 for Insomniac Kernel Zero 2, which joins Inferno's RAM step with this. **[E]** means checked in the
 emulator with the kernel's own code, **[S]** read in Samsung's source or the image, **[?]** estimated. The first build started on the
-phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. Nothing else here has a result from the phone yet.
+phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU results so far are in the next section.
+
+## Results on the phone
+
+26 December, `lab/gpu/gpulab`, RAM held at 1552 MHz, ASV group 7 chip:
+
+| Time | Speed and voltage | Result |
+|---|---|---|
+| 18:47 | 940 MHz, 1000 mV | One wrong pixel after about 1 s, blue off by one (`ab` read `aa`), 49 °C |
+| 18:49 | 852 MHz, 925 mV | Clean for 60 s, 1848 pictures, arithmetic +10.1 % (+10.4 % expected), 75 °C |
+| 18:51 | **940 MHz, 950 mV** | **Clean for 30 s, 1002 pictures, arithmetic +22.1 % (+21.8 % expected)**, 78 °C |
+| 18:52 | 1052 MHz, 950 mV | The GPU hung within 3 s |
+| 18:54 | 1052 MHz, 1000 mV | The GPU hung within 3 s |
+| 18:55 | 1052 MHz, 975 mV | The GPU hung at once |
+
+- 940 MHz is real, by the arithmetic. 1052 MHz has never drawn anything yet.
+- **More voltage may be worse.** 940 failed at 1000 mV and was clean at 950. The owner suspected that and was right to try lower.
+  The first `find` started at 1000 mV and gave up there, assuming that less voltage can only be worse. One failure is not a
+  proof either: `gpulab map` counts errors at each voltage to tell a rare slip from a real upper limit.
+- In the clean 940 run the kernel once reported 772 MHz. Not explained yet. `map` counts how often that happens.
+- The battery went down to 3.34 V under this load.
+- DevInfo Overlay shows the GPU's speed and load on this kernel (18:50).
+
+What else could stop the speed, read in the source:
+
+- The GPU's memories have a timing margin setting (EMA) by voltage: from 900 mV up it is the same for 852, 940 and 1052 MHz **[S]**.
+- The GPU leaves its 500 mV standby with the clock on the 24 MHz crystal, and the driver waits at least 250 µs for the voltage before
+  it raises the clock **[S]**. So a slow supply after a pause is unlikely to be the cause.
+- The GPU memories' own supply follows BUCK6 in the power chip, with an offset from the chip's fuses. Its highest voltage is not known **[?]**.
 
 ## The clock
 

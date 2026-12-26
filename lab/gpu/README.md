@@ -3,7 +3,10 @@
 `gpulab.c` runs on a phone with a kernel that has the 940 and 1052 MHz steps (`kernel/gpu`). As root:
 
 - `gpulab`: kernel name, speeds, voltages and temperature now. Changes nothing.
-- `gpulab find`: lowest clean voltage of 940 MHz, then of 1052 MHz, at most 1000 mV. About 10 minutes.
+- `gpulab map MHZ [FROM [TO]]`: counts the wrong pictures at each voltage under a steady load, with pauses and with speed
+  changes. 852 MHz's voltage to 1000 mV if none is given. Shows whether more voltage helps or hurts.
+- `gpulab find`: a clean voltage for 940 MHz, then for 1052 MHz, at most 1000 mV. About 10 minutes. It starts 25 mV (1052: 75 mV)
+  above 852 MHz's voltage, looks for the lowest clean one and then checks that the next ones up are clean too.
 - `gpulab find 1052 1050`: the same for one speed, up to the given voltage. The kernel takes at most 1100 mV.
 - `gpulab try MHZ [mV] [SECONDS]`: one speed at one voltage.
 - `gpulab long MHZ [mV] [MINUTES]`: with speed changes, sudden pauses and the RAM at full speed.

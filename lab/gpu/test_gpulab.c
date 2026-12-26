@@ -73,12 +73,15 @@ static FILE *fake_volts(void)
 static void fake_error(int i)
 {
 	int c = fclock(), k = c == 1052 ? 0 : c == 940 ? 1 : -1;
-	if (k < 0 || fuv[k] >= need[k] || i != 3)
+	if (getenv("TOOMUCH") && k == 1 && fuv[k] >= atoi(getenv("TOOMUCH")))	/* too much voltage */
+		goto wrong;
+	if (k < 0 || fuv[k] >= need[k] || !(i & 1) || (getenv("RARE") && rand() % 9))
 		return;
 	if (crash_at && fuv[k] <= crash_at) {
 		(void)!write(1, "\n(the phone freezes)\n", 21);
 		_exit(9);
 	}
+wrong:;
 	static const GLfloat c1[] = { 0.2f, 0.4f, 0.6f, 1 };
 	glEnable(GL_SCISSOR_TEST);
 	glScissor(77, 33, 1, 1);

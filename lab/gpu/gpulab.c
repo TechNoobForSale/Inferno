@@ -7,6 +7,8 @@
  *   gpulab find [MHZ [mV]]       lowest clean voltage of 940 and then of 1052 MHz, or of one
  *                                speed. Never above 1000 mV, or above mV if it is given
  *   gpulab try MHZ [mV] [S]      one speed at one voltage, 20 seconds
+ *   gpulab map MHZ [FROM [TO]]   counts wrong pictures at each voltage, with a steady load, with
+ *                                pauses and with speed changes
  *   gpulab long MHZ [mV] [MIN]   5 minutes with speed changes, pauses and the RAM at full speed
  *
  * A speed is proven by arithmetic that never leaves the GPU's registers: it has to get
@@ -124,6 +126,7 @@ static char dir[128];
 static int nrow, mhz_of[16], uv_of[16];		/* volt_table as it was */
 static long old_cap, old_min, old_max, old_ram;
 static int touched, ram_held;
+static volatile int want_mhz;
 
 static int gpu_put(const char *name, const char *f, ...)
 {
@@ -195,6 +198,7 @@ static int set_volt(int mhz, int uv)
 /* one fixed speed */
 static void fix(int mhz)
 {
+	want_mhz = mhz;
 	touched = 1;
 	gpu_put("dvfs_min_lock", "0");
 	gpu_put("max_clock", "%d", mhz);
@@ -231,11 +235,12 @@ static void on_signal(int s)
 static volatile int busy;		/* the GPU has work */
 static volatile double beat;		/* last sign of life */
 static volatile int seen_lo, seen_hi, seen_uv_lo, seen_uv_hi, seen_hot, seen_mv;
+static volatile int looking, on, off;	/* looks at the clock while pictures are drawn */
 
 static void watch_reset(void)
 {
 	seen_lo = seen_uv_lo = seen_mv = 1 << 30;
-	seen_hi = seen_uv_hi = seen_hot = 0;
+	seen_hi = seen_uv_hi = seen_hot = on = off = 0;
 }
 
 static void *watcher(void *arg)
@@ -246,7 +251,8 @@ static void *watcher(void *arg)
 		if (busy && busy == 2 && c > 0) {
 			if (c < seen_lo) seen_lo = c;
 			if (c > seen_hi) seen_hi = c;
-			if (v < seen_uv_lo) seen_uv_lo = v;
+			if (looking) *(c == want_mhz ? &on : &off) += 1;
+			if (v < seen_uv_lo && v > 500000) seen_uv_lo = v;	/* 500 mV is the standby in a pause */
 			if (v > seen_uv_hi) seen_uv_hi = v;
 		}
 		if (n % 5 == 0) {
@@ -559,6 +565,7 @@ static double speed(void)
 }
 
 static unsigned long pictures;
+static int quiet;
 
 /* draws and checks all pictures; the number of wrong pixels, -1 on a GPU fault */
 static int round_(int pause)
@@ -580,7 +587,7 @@ static int round_(int pause)
 	if (end(NPIC * (W / 8) * (W / 8), &r))
 		return -1;
 	pictures += NPIC;
-	if (r.bad)
+	if (r.bad && !quiet)
 		say("  WRONG PICTURE: %u pixels, the first at %u,%u: %08x %08x %08x %08x instead of %08x %08x %08x %08x\n", r.bad, r.x, r.y,
 		    r.got[0], r.got[1], r.got[2], r.got[3], r.want[0], r.want[1], r.want[2], r.want[3]);
 	return r.bad;
@@ -625,28 +632,18 @@ static void state(const char *f, ...)
 	}
 }
 
-/* highest voltage at which this speed failed in an earlier run, also one that never ended */
-static int known_bad(int mhz)
+/* what earlier runs say about a voltage, also one that never ended: 1 failed, 0 clean, -1 unknown */
+static int known(int mhz, int uv)
 {
 	FILE *f = fopen(DIR_ "gpulab.state", "r");
 	char what[16];
-	int m, v, bad = 0, open_m = 0, open_v = 0;
-	while (f && fscanf(f, "%15s %d %d", what, &m, &v) == 3) {
-		if (!strcmp(what, "start")) {
-			if (open_m == mhz && open_v > bad)
-				bad = open_v;
-			open_m = m, open_v = v;
-		} else {
-			if (!strcmp(what, "bad") && m == mhz && v > bad)
-				bad = v;
-			if (!strcmp(what, "clean") && m == mhz && v <= bad)
-				bad = v - STEP;	/* a later run was clean there */
-			open_m = 0;
-		}
-	}
+	int m, v, r = -1;
+	while (f && fscanf(f, "%15s %d %d", what, &m, &v) == 3)
+		if (m == mhz && v == uv)
+			r = strcmp(what, "clean") != 0;
 	if (f)
 		fclose(f);
-	return open_m == mhz && open_v > bad ? open_v : bad;
+	return r;
 }
 
 /* sets a speed and waits until the kernel has switched, which takes work for the GPU */
@@ -704,6 +701,7 @@ static int test(int mhz, int uv, int secs)
 	fix(BASE);
 	state("%s %d %d\n", why ? "bad" : "clean", mhz, uv);
 	if (why) {
+		say("(ran at %d to %d MHz, %g to %g mV, arithmetic %+.1f %%, %+.1f %% expected)\n", lo, hi, ulo / 1000., uhi / 1000., rate * 100 / base_rate - 100, want * 100 - 100);
 		say("FAILED after %.0f s: %s (%d C)\n", now() - t0, why, seen_hot);
 		if (settle(BASE) || reference()) {
 			say("The GPU isn't right at %d MHz now either. Restart the phone and run the same command again, it goes on from here.\n", BASE);
@@ -716,6 +714,8 @@ static int test(int mhz, int uv, int secs)
 		rate = last;
 	double got = rate / base_rate;
 	say("clean, %lu pictures, arithmetic %+.1f %% (%+.1f %% expected), %d C, battery %.2f V\n", pictures, got * 100 - 100, want * 100 - 100, seen_hot, seen_mv / 1000.);
+	if (seen_mv < 3500)
+		say("  [the battery is low, charge it before going on]\n");
 	if (lo != mhz || hi != mhz || ulo != uhi || ulo > uv + 6250 || ulo < uv - 6250)
 		say("  note: the kernel reported %d to %d MHz and %g to %g mV\n", lo, hi, ulo / 1000., uhi / 1000.);
 	if (got < want * 0.985 || got > want * 1.015) {
@@ -767,44 +767,129 @@ static int prepare(int hold_ram)
 	return 0;
 }
 
-/* lowest clean voltage of a speed plus margin, 0 if there is none up to `top` */
+/* a fair first guess */
+static int first_uv(int mhz)
+{
+	return uv_of[row(852)] + (mhz > 940 ? 75000 : mhz > 852 ? 25000 : 0);
+}
+
+/* a voltage that failed before isn't tried again */
+static int try_once(int mhz, int uv, int secs)
+{
+	if (known(mhz, uv) != 1)
+		return test(mhz, uv, secs);
+	say("%4d MHz %7.2f mV: failed in an earlier run\n", mhz, uv / 1000.);
+	return 1;
+}
+
+/*
+ * A voltage for a speed: the lowest clean one plus a margin, 0 if there is none up to `top`.
+ * More voltage can be worse too, so it starts low and the margin is tested as well.
+ */
 static int find(int mhz, int top)
 {
-	int i = row(mhz), floor_ = i < 0 ? 0 : uv_of[row(852)] - 50000, bad = known_bad(mhz), v, r;
+	int v, r = 1, low, most = 0;
 
-	if (i < 0) {
+	if (row(mhz) < 0) {
 		say("No such speed.\n");
 		return 0;
 	}
-	if (bad)
-		say("%4d MHz failed at %g mV in an earlier run.\n", mhz, bad / 1000.);
-	v = top > KERNEL ? KERNEL : top;		/* starts at the kernel's own limit, up only if needed */
-	if (bad)
-		v = bad + STEP;				/* goes on where it stopped */
-	for (;; v += STEP) {
-		if (v > top)
-			return 0;
-		if ((r = test(mhz, v, SECS)) < 0)
-			return 0;
-		if (!r)
-			break;
-		bad = v;
-	}
-	while (v - STEP >= floor_ && v - STEP > bad) {
-		if ((r = test(mhz, v - STEP, SECS)) < 0)
-			return 0;
-		if (r)
-			break;
+	v = first_uv(mhz);
+	low = uv_of[row(852)] - 50000;
+	if (v > top)
+		v = top;
+	for (; v <= top && (r = try_once(mhz, v, SECS)) == 1; v += STEP)
+		;
+	if (r)
+		return 0;
+	while (v - STEP >= low && !(r = try_once(mhz, v - STEP, SECS)))
 		v -= STEP;
+	if (r < 0)
+		return 0;
+	for (; v <= top && (r = test(mhz, v, SECS * 3)) == 1; v += STEP)	/* a longer look at the lowest one */
+		;
+	if (r || v > top)
+		return 0;
+	for (int u = v + STEP; u <= v + 2 * MARGIN && u <= top && !try_once(mhz, u, SECS); u += STEP)
+		most = u;
+	if (most < v)
+		most = v;
+	r = most - v >= 2 * MARGIN || most == top ? v + MARGIN : v + (most - v) / 2 / 6250 * 6250;	/* narrow: its middle */
+	if (r > most)
+		r = most;
+	say("%4d MHz: clean from %.6g to %.6g mV%s, best %.6g mV\n\n", mhz, v / 1000., most / 1000.,
+	    most - v < 2 * MARGIN && most < top ? " and not above" : "", r / 1000.);
+	return r;
+}
+
+/*
+ * Where a speed works: at each voltage three kinds of load, each on its own. Doesn't stop at
+ * an error but counts, because more voltage isn't always better.
+ */
+static int map(int mhz, int from, int to)
+{
+	static const char *kind[] = { "steady", "pauses", "switches" };
+	int uv[32], n = 0, start = first_uv(mhz), lower = 1;
+
+	if (start < from || start > to)
+		start = from;
+	for (int v = start; v <= to && n < 32; v += STEP)
+		uv[n++] = v;
+	for (int v = start - STEP; v >= from && n < 32; v -= STEP)	/* the risky end last */
+		uv[n++] = v;
+	say("%d MHz, %g to %g mV, how many rounds of six pictures were wrong:\n", mhz, from / 1000., to / 1000.);
+	for (int i = 0; i < n && (lower || uv[i] >= start); i++) {
+		int bad = 0, gone = 0;
+		cool_down(65);
+		if (set_volt(mhz, uv[i]))
+			return 1;
+		say("%8.2f mV", uv[i] / 1000.);
+		state("start %d %d\n", mhz, uv[i]);
+		watch_reset();
+		quiet = 1;
+		for (int k = 0; k < 3 && !gone; k++) {
+			double t0 = now(), first = 0;
+			int wrong = 0, rounds = 0;
+			unsigned pixels = 0;
+			for (; now() - t0 < SECS / 3. && !gone; rounds++) {
+				if (k == 2)
+					fix(BASE);
+				if ((k == 2 || !rounds) && settle(mhz))
+					gone = 1;
+				looking = 1;
+				int b = gone ? -1 : round_(k == 1);
+				looking = 0;
+				if (!b)
+					continue;
+				if (!wrong++)
+					first = now() - t0;
+				if (b < 0)
+					gone = 1;
+				else
+					pixels += b;
+			}
+			bad += wrong;
+			say(" | %s %d of %d", kind[k], wrong, rounds);
+			if (pixels)
+				say(" (%u pixels, first after %.1f s)", pixels, first);
+		}
+		quiet = 0;
+		fix(BASE);
+		state("%s %d %d\n", bad ? "bad" : "clean", mhz, uv[i]);
+		say(" | %d C, %.2f V%s", seen_hot, seen_mv / 1000., gone ? " | the GPU gave up" : "");
+		if (off)
+			say(" | %d of %d looks not at %d MHz, lowest %d", off, off + on, mhz, seen_lo);
+		say("\n");
+		if (!gone)
+			continue;
+		if (settle(BASE) || reference()) {
+			say("The GPU isn't right at %d MHz now either. Restart the phone.\n", BASE);
+			return 1;
+		}
+		if (uv[i] <= start)
+			lower = 0;		/* less voltage won't help */
 	}
-	for (;; v += STEP) {				/* a longer look at the lowest one */
-		if (v > top || (r = test(mhz, v, SECS * 3)) < 0)
-			return 0;
-		if (!r)
-			break;
-	}
-	say("%4d MHz: lowest clean voltage %.6g mV, with margin %.6g mV\n\n", mhz, v / 1000., (v + MARGIN) / 1000.);
-	return v + MARGIN;
+	return 0;
 }
 
 static int long_test(int mhz, int uv, int minutes)
@@ -924,8 +1009,16 @@ int main(int n, char **a)
 			uv = uv_of[row(mhz)];
 		if (!(r = prepare(cmd[0] == 't')))
 			r = cmd[0] == 't' ? test(mhz, uv, len > 0 ? len : SECS) : long_test(mhz, uv, len > 0 ? len : 5);
+	} else if (!strcmp(cmd, "map") && row(mhz) >= 0) {
+		int from = uv ? uv : uv_of[row(852)], to = n > 4 ? (int)(atof(a[4]) * 1000 + 0.5) : KERNEL;
+		if (to < from || to > MOST || to % 6250) {
+			say("The second voltage must be higher, at most %d mV, in steps of 6.25 mV.\n", MOST / 1000);
+			r = 1;
+		} else if (!(r = prepare(1))) {
+			r = map(mhz, from, to);
+		}
 	} else if (strcmp(cmd, "info")) {
-		say("gpulab | find [MHZ [mV]] | try MHZ [mV] [S] | long MHZ [mV] [MIN]\n");
+		say("gpulab | map MHZ [FROM [TO]] | find [MHZ [mV]] | try MHZ [mV] [S] | long MHZ [mV] [MIN]\n");
 		r = 1;
 	}
 	leave();
