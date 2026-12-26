@@ -260,5 +260,12 @@ for lim in ALL[1:]:
     p.go(1052); k.call('gpu_dvfs_clock_lock', 0, 0, lim); assert p.speed() == lim and p.ctx32(0x98) == lim; p.go(1052); assert p.speed() == lim
     k.call('gpu_dvfs_clock_lock', 2, 0, 0); p.go(1052); p.state(1052)
 show('limits: a cap takes the speed down at once, and gives it back')
+def lock(which, text): b = p.page(); k.u.mem_write(b, text.encode() + b'\0'); return k.call('set_%s_lock_dvfs' % which, 0, 0, b, len(text))
+for mhz in ALL + ALL[::-1]:                                          # the way lab/gpu/gpulab.c holds one speed
+    lock('min', '0'); assert p.write(CAP_FILE, str(mhz)) > 0
+    assert lock('max', str(mhz)) == lock('min', str(mhz)) == len(str(mhz)); run(50, 1); assert p.speed() == mhz
+    for util in (0, 100, 0, 100): run(util, 4); p.state(mhz)
+lock('min', '0'); lock('max', '0'); assert p.write(CAP_FILE, '772') == 3; run(100, 20); p.state(772)
+show('min and max lock hold each speed')
 assert k.call('gpu_get_max_freq') == 1052000 and k.call('gpu_get_min_freq') == 266000
 show('ALL PASSED')
