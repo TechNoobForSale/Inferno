@@ -128,15 +128,15 @@ assert bts and max(bts) <= 12
 # somebody caps it at 1552 (devfreq max_freq), then lifts it
 w64(DF + 0x368, 1552000); assert update() == 1552000; w64(DF + 0x368, TOP); assert update() == TOP
 
-# ---- the heat rule: level 4 stays fast with Samsung's double refresh, 5 is limited ----
+# ---- the heat rule: 4 and 5 stay fast with Samsung's faster refresh, 6 and 7 are limited ----
 def poll(level):
     global cur
     S['heat'] = level; del cl[:]; run(sym['exynos7_devfreq_thermal_monitor'], HEAT); assert not held
     cur = FREQ.index(r64(DATA + 0x120)); check(cur)
-    ref = {1: 0x300174, 2: 0x1800ba, 3: 0xc005d, 4: 0x6002e, 5: 0x30017, 6: 0x30017}[level]
+    ref = {1: 0x300174, 2: 0x1800ba, 3: 0xc005d, 4: 0x6002e, 5: 0x30017, 6: 0x30017, 7: 0x30017}[level]
     assert all(regs[0x10800030 + i * 0x100000] == ref for i in range(4)), (level, hex(regs[0x10800030]))
     return r64(HEAT + 0xa0), r64(DATA + 0x120)
-assert [poll(x) for x in (1, 3, 4, 5, 6, 5, 4, 3)] == [(TOP,) * 2] * 3 + [(1552000,) * 2] * 3 + [(TOP,) * 2] * 2
+assert [poll(x) for x in (1, 3, 4, 5, 6, 7, 6, 5, 4, 3)] == [(TOP,) * 2] * 4 + [(1552000,) * 2] * 3 + [(TOP,) * 2] * 3
 
 # ---- sleep: at 1552 with its full voltage, and nothing gets it back up before resume ----
 SUSP, RESU = sym['exynos7_devfreq_mif_suspend'], sym['exynos7_devfreq_mif_resume']

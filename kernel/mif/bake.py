@@ -49,9 +49,9 @@ def get(va, n): return bytes(I[va - BASE:va - BASE + n])
 # ---- Samsung's two 1464 MHz limits ----------------------------------------
 G = BASE + 0x113c000
 u64(G + 0x830, GONE * 1000, 0, 'GPU rule')
-u32(0xffffffc000843bc8, 0x51001342, 0x51001742, 'heat rule: sub w2, w26, #5')
-u32(0xffffffc000843bd0, 0x71000c5f, 0x7100085f, 'heat rule: cmp w2, #2')
-u32(0xffffffc000843bdc, 0x910bc000, 0x910bc400, 'heat rule: jump table from level 5')
+u32(0xffffffc000843bc8, 0x51001342, 0x51001b42, 'heat rule: sub w2, w26, #6')
+u32(0xffffffc000843bd0, 0x71000c5f, 0x7100045f, 'heat rule: cmp w2, #1')
+u32(0xffffffc000843bdc, 0x910bc000, 0x910bc800, 'heat rule: jump table from level 6')
 
 # ---- the new speed --------------------------------------------------------
 if FAST:
