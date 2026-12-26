@@ -25,6 +25,7 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 | 19:45 | 940 MHz, 950 mV, RAM at **1552 MHz**, 3DMark Slingshot | **Crashed again, so it's the GPU, not the RAM** |
 | 19:49 | 940 MHz, 975 mV, 3DMark Slingshot | Froze at a similar point and temperature |
 | 19:55 | 904 MHz, 925 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | Got further, then froze. More voltage wasn't tried: above 900 mV the phone gets very hot (owner) |
+| 19:58 | 872 MHz, 900 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | **Froze too**, reset reason `DPON` = watchdog |
 
 - 940 MHz is real, by the arithmetic. 1052 MHz has never drawn a full test yet.
 - **Sorted by speed × voltage, which is roughly the GPU's current, the results split cleanly** (852 MHz at 925 mV = 1):
@@ -55,7 +56,22 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 - DevInfo Overlay shows the GPU's speed and load on this kernel (18:50).
 
 - So 30 s clean in `gpulab` isn't enough, as with the RAM: 3DMark decides.
-- **940 MHz is out for this phone:** 3DMark freezes at 925, 950 and 975 mV, at a similar point. So voltage isn't what it lacks.
+- **940 MHz is out for this phone:** 3DMark freezes at 925, 950 and 975 mV, at a similar point. So voltage alone isn't what it lacks.
+- **No step above 852 MHz has passed 3DMark yet, and 852 MHz itself hasn't been run on Zero 2.** Its good record is from the
+  old kernel, which held the RAM at 1464 MHz from GPU 700 MHz up, so the GPU waited for data more. Control run open: 852 MHz at
+  887.5 mV on beta 5.
+- **What the log of the 904 MHz crash says** (`last_kmsg`, cut at 512 KB, so the 872 MHz crash isn't in it): last kernel line
+  at 19:54:19, no panic, no error, bootloader running at 19:54:47 with `WDT_RST (0x1000000)` and 76/75/75/71 degrees. The chip
+  stopped answering and the hardware watchdog restarted it. No `gpu temperature state` line, so Samsung's 98 degree stop never
+  came. A bad pointer in the added code would have left a panic; a lock-up with interrupts off isn't excluded by the log, but
+  none was found in a second reading of `heat.c`, `gpu_files.c` and `cave_gpu.S`.
+- **Reset reasons** (`/proc/reset_reason`, the names are in Samsung's `sec_debug.c`): 3 `DPON` = watchdog (the GPU crashes),
+  6 `PPON` = kernel panic (the RAM crashes of 25 December), 5 `MPON` = restarted by the keys. The bootloader's `PMIC_INT3 = 0x80`
+  is there after every kind of restart, so it's no sign of an over-current stop.
+- **Voltage estimate, not a measurement:** Samsung's curve rises 0.78 mV per MHz from 772 to 852 MHz on this chip. Continued from the
+  owner's trimmed 852 MHz at 887.5 mV it gives about 903 mV for 872, 928 for 904 and 956 for 940 MHz. All failed runs except
+  940 MHz at 975 mV were a few mV below that. The automatic voltage (CL-DVFS), which is off above 852 MHz, may move the GPU's
+  voltage by 2 steps = 12.5 mV at most (boot log: `g3d:2 step`), so it isn't a big part of the difference.
 - **How to tell the two crashes apart**, seen by the owner on this phone: after a GPU crash the picture stands still for a short while, then
   the phone restarts by itself to the splash screen with a very bright blue LED. After a RAM crash it switches off or stays frozen.
 - **The heat guard works on the phone** (19:20, beta 3, a CPU load of about 5 s): 35 to 93 °C in 4 s, one step down from 2100 to 2000 MHz at the
@@ -90,9 +106,9 @@ What else could stop the speed, read in the source:
 | 700 | 825 | |
 | 772 | 862.5 | |
 | 852 | 925 | |
-| 872 | not tested yet | Beta 5: 12.5 mV over 852 MHz |
-| 904 | not tested yet | 25 mV over 852 MHz |
-| 940 | clean at 925 and 950 for 30 s, froze in 3DMark at both with 1812 MHz RAM | 37.5 mV over 852 MHz (beta 1: 75, beta 3: 25) |
+| 872 | froze in 3DMark at 900 mV | Beta 5: 12.5 mV over 852 MHz |
+| 904 | froze in 3DMark at 925 mV | 25 mV over 852 MHz |
+| 940 | clean at 925 and 950 for 30 s, froze in 3DMark at 925, 950 and 975 | 37.5 mV over 852 MHz (beta 1: 75, beta 3: 25) |
 | 972 | wrong pixels at 950 and 975 | Taken out. Beta 3: 50 mV over 852 MHz |
 | 1004 | never tested | Taken out. Beta 3: 75 mV over 852 MHz |
 | 1052 | hangs up to 1000 | Taken out. 175 mV over 852 MHz, at most 1000 |
