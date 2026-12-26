@@ -24,6 +24,7 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 | 19:34 | 940 MHz, 950 mV, RAM at 1812 MHz, 3DMark Slingshot | **Froze again** |
 | 19:45 | 940 MHz, 950 mV, RAM at **1552 MHz**, 3DMark Slingshot | **Crashed again, so it's the GPU, not the RAM** |
 | 19:49 | 940 MHz, 975 mV, 3DMark Slingshot | Froze at a similar point and temperature |
+| 19:55 | 904 MHz, 925 mV (beta 5), RAM at 1812 MHz, 3DMark Slingshot | Got further, then froze. More voltage wasn't tried: above 900 mV the phone gets very hot (owner) |
 
 - 940 MHz is real, by the arithmetic. 1052 MHz has never drawn a full test yet.
 - **Sorted by speed × voltage, which is roughly the GPU's current, the results split cleanly** (852 MHz at 925 mV = 1):
