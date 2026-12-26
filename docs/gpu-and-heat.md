@@ -21,6 +21,7 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 | 19:14 | 972 MHz, 950 mV | 9 wrong pixels after 6 s, off by one, 62 °C |
 | 19:14 | 972 MHz, 975 mV | 319 wrong pixels at once, off by one, 47 °C |
 | 19:30 | 940 MHz, 925 mV, RAM at 1812 MHz, 3DMark Slingshot | **Froze in graphics test 2.** GPU or RAM not known: 1812 MHz had no 3DMark pass before |
+| 19:34 | 940 MHz, 950 mV, RAM at 1812 MHz, 3DMark Slingshot | **Froze again.** The same run with the RAM at 1552 MHz comes next |
 
 - 940 MHz is real, by the arithmetic. 1052 MHz has never drawn a full test yet.
 - **Sorted by speed × voltage, which is roughly the GPU's current, the results split cleanly** (852 MHz at 925 mV = 1):
