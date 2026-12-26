@@ -188,6 +188,25 @@ Results of `kernel/heat/emu_heat.py`: the kernel's code against a simple heat mo
 **The RAM's own limit** is at heat level 6 now (level 5 in Inferno 1.0, 4 in Samsung's kernel). By the LPDDR4 standard's list, as an Etron data sheet prints it, levels 5 and 6 both ask
 for four times the refresh, 6 also for slower timings, and 7 means above the allowed temperature. Four times the refresh is what the kernel gives at both.
 
+## Samsung's own heat service caps the GPU too
+
+On 26 December at 20:48 the GPU sat at 544 MHz in 3DMark's graphics test 2 with 100 % load and only 62 °C. The kernel names who holds a cap, in
+`/sys/devices/14ac0000.mali/dvfs_max_lock_status`: `[0:0][1:544][2:0][3:0][4:0]`.
+
+| Slot | Who |
+|---:|---|
+| 0 | `heat.c`, or Samsung's hard stops from 98 °C |
+| 1 | The file `dvfs_max_lock`: apps, and **SSRM**, Samsung's heat service in the ROM |
+| 2 | The power allocator (IPA) |
+| 3 | Boost |
+| 4 | PM QoS |
+
+It was SSRM. It goes by the temperature of the phone's body, not of the chip: its log showed `AP = 560, PST = 554` (tenths of a degree) shortly before, and it held the big cores
+at 1500 MHz as well (`SIOP_ARM_MAX`). It is part of the ROM, so every kernel has it, and the kernel patch leaves it alone. **A long benchmark on a warm phone can
+therefore run at 544 MHz without saying so.** Check the slots, or `time_in_state` before and after. How much of the passes above ran capped isn't known.
+
+The governor `Static` in the driver is a test governor: it walks up and down through all speeds, whatever the load. Not for benchmarks.
+
 ## Apps that don't see the GPU
 
 [Scene](https://github.com/helloklf/vtools) reads `/sys/kernel/gpu/gpu_busy` and `gpu_clock`. Samsung has these in its later
