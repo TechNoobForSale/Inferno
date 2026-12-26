@@ -44,7 +44,8 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 - The battery went down to 3.34 V under this load.
 - **Beta 2 had a bug, don't use it.** The voltage offsets of 12 steps reached into the memory of `kernel/heat/heat.c`, 40 bytes behind the start.
   `volt_table` showed 712.867, 711.066 and 705.011 mV for 350 MHz: the kernel's clock counter, taken off 700 mV. Beta 3 moved the
-  heat guard's values, `bake_heat.py` refuses an overlap and both emulator tests look for one.
+  heat guard's values, `bake_heat.py` refuses an overlap and both emulator tests look for one. Read back on the phone at 19:19: 350 MHz at
+  700 mV, all twelve voltages as planned, RAM 1812 MHz at 900 mV.
 - RAM: the owner takes 1812 MHz as the ceiling of this phone, since 1856 froze under a heavy 3D load.
 - DevInfo Overlay shows the GPU's speed and load on this kernel (18:50).
 
