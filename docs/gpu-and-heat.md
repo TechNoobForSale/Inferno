@@ -28,8 +28,9 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 What else could stop the speed, read in the source:
 
 - The GPU's memories have a timing margin setting (EMA) by voltage: from 900 mV up it is the same for 852, 940 and 1052 MHz **[S]**.
-- The GPU leaves its 500 mV standby with the clock on the 24 MHz crystal, and the driver waits at least 250 µs for the voltage before
-  it raises the clock **[S]**. So a slow supply after a pause is unlikely to be the cause.
+- On every power-off of the GPU the supply drops to 500 mV, on every power-on the driver waits at least 250 µs for the voltage
+  **[S]**. That is enough time for the supply, but the speed isn't lowered meanwhile (`set_clock_to_osc` is empty on this chip), so
+  pauses are tested separately in `map`.
 - The GPU memories' own supply follows BUCK6 in the power chip, with an offset from the chip's fuses. Its highest voltage is not known **[?]**.
 
 ## The clock
