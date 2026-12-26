@@ -61,6 +61,10 @@ phone on 26 December at 18:46 and read back 1812 MHz RAM at 900 mV. The GPU resu
 - **940 MHz is out for this phone:** 3DMark freezes at 925, 950 and 975 mV, at a similar point. So voltage alone isn't what it lacks.
 - **The limit is the chip, not the kernel.** 852 MHz passes on the same kernel, and 872 MHz gets much further with 925 mV than with
   900 mV. A kernel fault or a current limit wouldn't improve with more voltage. No step above 852 MHz has passed 3DMark on this phone.
+- **The test phone's chip is a weak one.** Its groups (boot log, 0 = worst, 15 = best): big cores 6, small cores 8, GPU 7, RAM
+  controller 8. AnandTech's Exynos 7420 deep dive puts most chips at 10 to 11 and had seen no report below 6. Samsung gives this GPU
+  925 mV at 852 MHz, a group 10 or 11 chip 887.5 or 875 mV. The voltages of 872, 904 and 940 MHz are set relative to each chip's
+  own 852 MHz voltage, so typical phones may well run them. Nobody has tested that yet.
 - **Price of 872 MHz** (estimate from speed x voltage squared, without leakage, against 852 MHz at 887.5 mV): 2.3 % more speed for
   about 11 % more GPU power at 925 mV and 17 % at 950 mV.
 - **Untested lever: the timing of the GPU's own memories** (`G3D_EMA_RF2_UHD_CON`, SYSREG + 0x1224, value `mcs << 4 | 1`). The
