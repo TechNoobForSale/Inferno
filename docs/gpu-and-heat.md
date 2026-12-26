@@ -26,7 +26,7 @@ emulator with the kernel's own code, **[S]** read in Samsung's source or the ima
 
 - Samsung's device tree allows 1000 mV for this supply (BUCK6, `vdd_g3d`). The kernel never goes above that by itself. By hand,
   through `volt_table`, it takes up to 1100 mV, and the device tree's limit is raised for that.
-- The current limit of BUCK6 is unknown. At 1052 MHz and 1100 mV the GPU draws roughly 1.9 times the power of 852 MHz at
+- The current limit of BUCK6 is unknown. At 1052 MHz and 1100 mV the GPU draws roughly 1.75 times the power of 852 MHz at
   925 mV **[?]** (speed × voltage²), so a shut-down under load could also be the supply.
 - `get_match_volt()` returns the domain's highest voltage for a speed that isn't in the table, as with the RAM. The two new steps
   set their own.
