@@ -4,19 +4,25 @@
  *
  * All traffic to the RAM goes through the block CCORE. The RAM driver has a table with one CCORE clock for every RAM
  * level. Samsung stops at 532 MHz for the two highest levels. This module changes the entry of the highest level only.
- * Every lower level, the start, sleep and restart keep Samsung's clocks. Only the source of CCORE changes, no PLL does,
- * so no other part of the chip runs at another speed.
+ * Every lower level, the start, sleep and restart keep Samsung's clocks. Only the source of CCORE changes, no PLL gets
+ * another speed, so no other part of the chip runs at another speed.
+ *
+ * Linux switches a PLL off while nobody uses it, BUS1_PLL (668 MHz) most of the time. So the module switches the PLL on
+ * and waits until it is steady before CCORE moves to it, and keeps it on as long as that clock is chosen.
  *
  *   cat /proc/crossbar          clocks and voltage as they are in the hardware. Changes nothing
  *   echo 668 > /proc/crossbar   668 MHz while the RAM is at its highest speed (400, 468, 532 and 668 are possible)
  *   echo 532 > /proc/crossbar   Samsung's clock again, so does rmmod or a restart
  */
 #include <linux/module.h>
+#include <linux/clk.h>
+#include <linux/delay.h>
 #include <linux/kernel.h>
 #include <linux/kallsyms.h>
 #include <linux/io.h>
 #include <linux/mutex.h>
 #include <linux/proc_fs.h>
+#include <linux/suspend.h>
 #include <linux/seq_file.h>
 #include <linux/uaccess.h>
 #include <linux/regulator/consumer.h>
@@ -44,11 +50,11 @@ struct row { u64 level, hz, pll; struct sources *from; };
 struct opp_row { u64 level, khz, uv; };
 
 /* Samsung's own four source lists. The one for 668 MHz is in the kernel, but no level uses it */
-static const struct { unsigned long hz, from; int clk; u32 con, sel; } way[] = {
-	{ 400000000, 0xffffffc001543f40UL, 7, 0x110, 0 },	/* BUS0_PLL / 4 */
-	{ 468000000, 0xffffffc001543ef8UL, 10, 0x130, 3 },	/* MFC_PLL */
-	{ 532000000, 0xffffffc001543f10UL, 9, 0x100, 2 },	/* CCI_PLL */
-	{ 668000000, 0xffffffc001543f28UL, 8, 0x120, 1 },	/* BUS1_PLL */
+static const struct { unsigned long hz, from; int clk; u32 con, sel; const char *pll; } way[] = {
+	{ 400000000, 0xffffffc001543f40UL, 7, 0x110, 0, "bus0_pll" },	/* a quarter of it */
+	{ 468000000, 0xffffffc001543ef8UL, 10, 0x130, 3, "mfc_pll" },
+	{ 532000000, 0xffffffc001543f10UL, 9, 0x100, 2, "cci_pll" },
+	{ 668000000, 0xffffffc001543f28UL, 8, 0x120, 1, "bus1_pll" },
 };
 #define STOCK 2
 #define MOUT_CCORE 22
@@ -58,6 +64,9 @@ static struct opp_row *opp = (struct opp_row *)VA_OPP;
 static int (*switch_ccore)(int old, int target) = (void *)VA_SWITCH;
 static char *data;
 static void __iomem *topc, *ccore;
+static struct clk *held;			/* the PLL this module keeps on */
+static unsigned int wanted = STOCK_HZ / 1000000;
+static DEFINE_MUTEX(turn);
 
 static u32 pll_khz(u32 con)
 {
@@ -110,38 +119,91 @@ static int show(struct seq_file *m, void *v)
 	return 0;
 }
 
+static void release(struct clk *pll)
+{
+	if (pll) {
+		clk_disable_unprepare(pll);
+		clk_put(pll);
+	}
+}
+
+static bool runs(int i)
+{
+	return (readl(topc + way[i].con) & PLL_ON) == PLL_ON && source_khz(way[i].sel) == way[i].hz / 1000;
+}
+
+/* the caller has the turn */
 static int set(unsigned int mhz)
 {
 	struct mutex *lock = (struct mutex *)(data + D_LOCK);
+	struct regulator *vdd = *(struct regulator **)(data + D_VDD);
+	struct clk *pll;
 	struct row old;
-	int i, ret = 0;
+	int i, t, ret = 0;
 
 	for (i = 0; i < ARRAY_SIZE(way) && way[i].hz != mhz * 1000000UL; i++)
 		;
 	if (i == ARRAY_SIZE(way))
 		return -EINVAL;
+	pll = clk_get(NULL, way[i].pll);
+	if (IS_ERR_OR_NULL(pll))
+		return -ENODEV;
+	ret = clk_prepare_enable(pll);
+	if (ret) {
+		clk_put(pll);
+		return ret;
+	}
+	for (t = 0; t < 200 && !runs(i); t++)
+		usleep_range(20, 50);
+
 	mutex_lock(lock);
 	old = rows[0];
-	/* the source has to run already, and as fast as the table says */
-	if ((readl(topc + way[i].con) & PLL_ON) != PLL_ON || source_khz(way[i].sel) != mhz * 1000) {
+	if (!runs(i)) {
 		ret = -EIO;
-	} else if (way[i].hz > STOCK_HZ && opp[0].uv < FAST_UV) {
+	} else if (way[i].hz > STOCK_HZ && (opp[0].uv < FAST_UV || (*(unsigned long *)(data + D_CUR_FREQ) == opp[0].khz &&
+								    regulator_get_voltage(vdd) < FAST_UV))) {
 		ret = -EPERM;
 	} else {
 		rows[0].hz = way[i].hz;
 		rows[0].from = (struct sources *)way[i].from;
 		if (*(unsigned long *)(data + D_CUR_FREQ) == opp[0].khz) {
-			if (way[i].hz > STOCK_HZ && regulator_get_voltage(*(struct regulator **)(data + D_VDD)) < FAST_UV)
-				ret = -EPERM;
-			else
+			switch_ccore(0, 0);
+			if (!runs(i) || clock_khz(0) != mhz * 1000) {
+				rows[0] = old;
 				switch_ccore(0, 0);
+				ret = -EIO;
+			}
 		}
-		if (ret)
-			rows[0] = old;
 	}
 	mutex_unlock(lock);
-	return ret;
+	if (ret) {
+		release(pll);
+		return ret;
+	}
+	release(held);
+	held = pll;
+	if (i == STOCK) {				/* Linux looks after it, as without this module */
+		release(held);
+		held = NULL;
+	}
+	return 0;
 }
+
+/* sleep always starts from Samsung's clocks */
+static int sleep_event(struct notifier_block *nb, unsigned long event, void *v)
+{
+	int ret = 0;
+
+	mutex_lock(&turn);
+	if (event == PM_SUSPEND_PREPARE)
+		ret = set(STOCK_HZ / 1000000);
+	else if (event == PM_POST_SUSPEND)
+		set(wanted);
+	mutex_unlock(&turn);
+	return ret ? NOTIFY_BAD : NOTIFY_OK;
+}
+
+static struct notifier_block sleeper = { .notifier_call = sleep_event };
 
 static ssize_t store(struct file *f, const char __user *from, size_t n, loff_t *pos)
 {
@@ -154,7 +216,11 @@ static ssize_t store(struct file *f, const char __user *from, size_t n, loff_t *
 	b[n] = 0;
 	if (sscanf(b, "%u", &mhz) != 1)
 		return -EINVAL;
+	mutex_lock(&turn);
 	ret = set(mhz);
+	if (!ret)
+		wanted = mhz;
+	mutex_unlock(&turn);
 	return ret ? ret : n;
 }
 
@@ -203,8 +269,11 @@ static int __init start(void)
 	}
 	topc = ioremap(CMU_TOPC, 0x1000);
 	ccore = ioremap(CMU_CCORE, 0x1000);
-	if (topc && ccore && proc_create("crossbar", 0600, NULL, &ops))
-		return 0;
+	if (topc && ccore && !register_pm_notifier(&sleeper)) {
+		if (proc_create("crossbar", 0600, NULL, &ops))
+			return 0;
+		unregister_pm_notifier(&sleeper);
+	}
 	if (topc)
 		iounmap(topc);
 	if (ccore)
@@ -215,7 +284,9 @@ static int __init start(void)
 static void __exit stop(void)
 {
 	remove_proc_entry("crossbar", NULL);
-	set(STOCK_HZ / 1000000);
+	unregister_pm_notifier(&sleeper);
+	if (set(STOCK_HZ / 1000000))
+		pr_err("crossbar: restart the phone, 532 MHz did not come back\n");
 	iounmap(topc);
 	iounmap(ccore);
 }

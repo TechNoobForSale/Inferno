@@ -36,23 +36,41 @@ for s in secs:
         else: raise SystemExit('relocation %d' % t)
 
 # ---- the clock registers as Samsung's tables want them --------------------
-ON = 1 << 31 | 1 << 29
+ON, LOCK = 1 << 31 | 1 << 29, 1 << 29
 def pll(off, m, p, s=0): k.w32(TOPC + off, ON | m << 16 | p << 8 | s)
 pll(0x110, 200, 3); pll(0x120, 167, 6); pll(0x100, 133, 6); pll(0x130, 234, 6, 1)               # 1600, 668, 532, 468
 TOP = k.r64(0xffffffc001543808); assert TOP > 1552000
 def ram(khz): pll(0x150, khz // 4000, 3) if khz % 8000 == 0 or khz == TOP else pll(0x150, khz // 1000, 6, 1)
-k.w32(TOPC + 0x200, 0x1111 | 2 << 16); k.w32(TOPC + 0x208, 0); k.w32(TOPC + 0x600, 0); k.w32(CCORE + 0x600, 1)
+k.w32(TOPC + 0x200, 0x101 | 2 << 16); k.w32(TOPC + 0x208, 0x8802); k.w32(TOPC + 0x600, 0); k.w32(CCORE + 0x600, 1)
 SRC = {7: 0, 8: 1, 9: 2, 10: 3, 11: 4, 12: 5, 13: 6, 14: 7, 15: 8, 16: 9, 17: 10, 18: 11}        # clock number in the driver -> mux value
 HZ = {0: 400, 1: 668, 2: 532, 3: 468}
-def source(sel): return HZ[sel & 3] * 1000000 >> (sel >> 2)
+CON, NAME, refs, slow = {0: 0x110, 1: 0x120, 2: 0x100, 3: 0x130}, ['bus0_pll', 'bus1_pll', 'cci_pll', 'mfc_pll'], [1, 0, 1, 0], {'lock': True}
+def flip(n, by):
+    """what clk_enable() and clk_disable() do with a PLL: Samsung's driver does not wait until it is steady"""
+    refs[n] += by; assert refs[n] >= 0, NAME[n]
+    con, mux = k.r32(TOPC + CON[n]), k.r32(TOPC + 0x200)
+    if refs[n]: k.w32(TOPC + CON[n], con | 1 << 31); k.w32(TOPC + 0x200, mux | 1 << 4 * n)
+    else: k.w32(TOPC + 0x200, mux & ~(1 << 4 * n)); k.w32(TOPC + CON[n], con & ~ON)
+def steady():
+    for n in range(4):
+        if refs[n] and slow['lock'] is not None: k.w32(TOPC + CON[n], k.r32(TOPC + CON[n]) | LOCK)
+for n in (1, 3): k.w32(TOPC + CON[n], k.r32(TOPC + CON[n]) & ~ON)                                # as on the phone, 29 December
+def source(sel):
+    assert k.r32(TOPC + CON[sel & 3]) >> 31 and k.r32(TOPC + 0x200) >> 4 * (sel & 3) & 1, 'the crossbar has no clock'
+    return HZ[sel & 3] * 1000000 >> (sel >> 2)
 def crossbar(): return source(k.r32(TOPC + 0x208) & 15) // ((k.r32(TOPC + 0x600) & 15) + 1) / 1e6
 
 # ---- the kernel's clock functions, on these registers ---------------------
-CLK = 0xffffffc001543280; fast = []                                  # every crossbar clock on the way
+CLK = 0xffffffc001543280; fast, at_top = [], {'on': False}     # every crossbar clock on the way
 for i in range(29): k.w64(CLK + 16 * i + 8, 0xc10c0000 + i)
 def num(c): assert 0 <= c - 0xc10c0000 < 29, hex(c); return c - 0xc10c0000
 def parent(c, p, *_):
-    if num(c) == 22: k.w32(TOPC + 0x208, k.r32(TOPC + 0x208) & ~15 | SRC[num(p)]); fast.append(crossbar())
+    if num(c) == 22:
+        old, new = k.r32(TOPC + 0x208) & 15, SRC[num(p)]
+        if old == new: return 0
+        flip(new & 3, 1)
+        if at_top['on']: assert k.r32(TOPC + CON[new & 3]) & LOCK, 'the source is not steady yet'
+        steady(); k.w32(TOPC + 0x208, k.r32(TOPC + 0x208) & ~15 | new); fast.append(crossbar()); flip(old & 3, -1)
     return 0
 def rate(c, hz, *_):
     c = num(c)
@@ -84,6 +102,9 @@ def seq_printf(m, f, *a):
     text.append(out); return 0
 def remap(pa, size, *_): seen.append('map'); assert size == 0x1000; return {0x10570000: TOPC, 0x105b0000: CCORE}[pa]
 def proc_make(name, mode, par, ops, data): assert cstr(name) == 'crossbar' and mode & 0o777 == 0o600; proc['ops'] = ops; return 1
+def pll_get(dev, name): return 0xc20c0000 + NAME.index(cstr(name))
+def pll_do(by): return lambda c, *_: flip(c - 0xc20c0000, by) or 0
+def notifier(on): return lambda nb, *_: proc.update(sleep=on and k.r64(nb)) or 0
 def copy(to, src, n): u.mem_write(to, bytes(u.mem_read(src, n))); return 0
 def sscanf(s, f, a):
     v = cstr(s).split(); 
@@ -92,12 +113,14 @@ def sscanf(s, f, a):
 for name, f in dict(printk=lambda *a: said.append(cstr(a[0])) or 0, kallsyms_lookup_name=lambda n, *_: k.sym.get(cstr(n), 0), seq_printf=seq_printf, __ioremap=remap,
                     __iounmap=lambda *_: seen.append('unmap') or 0, proc_create_data=lambda *a: proc_make(*a[:5]), remove_proc_entry=lambda *_: proc.clear() or 0,
                     __copy_from_user=lambda *a: copy(*a[:3]), sscanf=lambda *a: sscanf(*a[:3]), regulator_get_voltage=lambda r, *_: volt['uv'],
+                    clk_get=lambda d, n, *_: pll_get(d, n), clk_put=lambda *_: 0, clk_prepare=lambda *_: 0, clk_unprepare=lambda *_: 0, clk_enable=pll_do(1), clk_disable=pll_do(-1),
+                    usleep_range=lambda *_: steady() or 0, register_pm_notifier=notifier(True), unregister_pm_notifier=notifier(False),
                     memset=lambda a, c, n, *_: u.mem_write(a, bytes([c & 255]) * n) or a).items():
     if name in stubs: k.hook(stubs[name], f)
 k.hook(stubs['mutex_lock'], k.hooks[k.sym['mutex_lock']]); k.hook(stubs['mutex_unlock'], k.hooks[k.sym['mutex_unlock']])
 
 def write(s):
-    a = k.alloc(64); u.mem_write(a, s.encode() + b'\0'); r = k.call(local['store'], 0, a, len(s), 0); return r - (1 << 64) if r >> 63 else r
+    a = k.alloc(64); u.mem_write(a, s.encode() + b'\0'); at_top['on'] = True; r = k.call(local['store'], 0, a, len(s), 0); at_top['on'] = False; assert not k.own; return r - (1 << 64) if r >> 63 else r
 def read(): text.clear(); assert k.call(local['show'], 0, 0) == 0; return ''.join(text)
 cur = 1
 def go(new):
@@ -122,12 +145,13 @@ def visit(top):
 visit(532)
 print('stock: %d level changes give %s MHz' % (13 * 12, ' '.join(map(str, WANT))))
 
-go(0); fast.clear()
+go(0); fast.clear(); assert refs == [1, 0, 1, 0]
 assert k.call(local['start']) == 0 and rows() == stock and not fast
 print('loading changes nothing'); print(read(), end='')
 for mhz in (668, 532, 468, 400, 668):
     assert write('%d\n' % mhz) == 4 and crossbar() == mhz and k.r64(ROWS + 8) == mhz * 10**6 and rows()[32:] == stock[32:], (mhz, crossbar())
     visit(mhz); go(0); assert crossbar() == mhz
+    n = {400: 0, 468: 3, 532: 2, 668: 1}[mhz]; want = [1, 0, 0, 0]; want[n] += 1 if mhz == 532 else 2; assert refs == want, (mhz, refs)
     print('%d: only the highest level changes, all 156 level changes right' % mhz)
 print(read(), end='')
 go(1); assert write('532\n') == 4 and rows() == stock and crossbar() == 532; fast.clear()
@@ -136,11 +160,15 @@ print('while the RAM is slower it waits for the highest level')
 keep = rows()
 for bad in ('700\n', '0\n', 'x\n', '\n', '66800000000000000000\n'): assert write(bad) < 0 and rows() == keep and crossbar() == 668, bad
 write('532\n'); volt['uv'] = 837500; assert write('668\n') == -1 and rows() == stock and crossbar() == 532; volt['uv'] = 900000
-k.w32(TOPC + 0x120, 167 << 16 | 6 << 8); assert write('668\n') == -5 and rows() == stock and crossbar() == 532
+slow['lock'] = None; assert write('668\n') == -5 and rows() == stock and crossbar() == 532 and refs == [1, 0, 1, 0]; slow['lock'] = True
 pll(0x120, 200, 6); assert write('668\n') == -5 and rows() == stock and crossbar() == 532; pll(0x120, 167, 6)
-k.w32(TOPC + 0x200, 0x1111 | 1 << 16); assert write('400\n') == -5 and rows() == stock; k.w32(TOPC + 0x200, 0x1111 | 2 << 16)
-print('nonsense, too little voltage and a source that is off or at another speed are refused')
-write('668\n'); assert crossbar() == 668; k.call(local['stop']); assert rows() == stock and crossbar() == 532 and not proc and seen == ['map', 'map', 'unmap', 'unmap']
+assert refs == [1, 0, 1, 0]; k.w32(TOPC + 0x200, 0x101 | 1 << 16); assert write('400\n') == -5 and rows() == stock; k.w32(TOPC + 0x200, 0x101 | 2 << 16)
+print('nonsense, too little voltage and a source that never gets steady or runs at another speed are refused')
+write('668\n'); assert crossbar() == 668
+assert k.call(local['sleep_event'], 0, 3, 0) == 1 and rows() == stock and crossbar() == 532 and refs == [1, 0, 1, 0]
+assert k.call(local['sleep_event'], 0, 4, 0) == 1 and crossbar() == 668 and refs == [1, 2, 0, 0]
+print('sleep starts at 532 MHz, 668 comes back afterwards')
+k.call(local['stop']); assert refs == [1, 0, 1, 0] and not proc.pop('sleep', 0); assert rows() == stock and crossbar() == 532 and not proc and seen == ['map', 'map', 'unmap', 'unmap']
 visit(532); print('rmmod brings Samsung\'s table and clock back')
 for a, v in ((ROWS + 8, 533000000), (ROWS + 32 * 4 + 8, 1), (0xffffffc001543f38, 21), (OPP + 8, 1464000)):
     old = k.r64(a); k.w64(a, v); assert k.call(local['start']) >> 31 & 1 and not proc and 'another kernel' in said[-1]; k.w64(a, old)
