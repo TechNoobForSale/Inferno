@@ -83,9 +83,13 @@ More Slingshot runs the same evening, all with a restart (not a full power-off) 
 | 18:51 | 668 | 862.5 mV | INT from 400, RAM at 1812 | froze |
 | 18:57 | **532** | 862.5 mV | RAM at 1812, no module | **passed** |
 | 19:04 | 668 | 862.5 mV | INT from 560, RAM at 1812 | froze |
+| 19:08 | 668 | 862.5 mV | **VDD_MIF at 937.5 mV**, INT from 400, RAM at 1812 | froze |
 
-So **668 MHz at 900 mV is the cause**, not the GPU's undervolt, not the changes between RAM levels. The clean minute in `buslab` did not show it, only 3DMark did. Next: more voltage on
-VDD_MIF.
+So **668 MHz at 900 mV is the cause**, not the GPU's undervolt, not the changes between RAM levels. The clean minute in `buslab` did not show it, only 3DMark did. More voltage on
+VDD_MIF (937.5 mV, read back) did not help either.
+
+Ideas that are still open: the clock source (BUS1_PLL instead of CCI_PLL, 536 MHz from BUS1_PLL would show it), or the bridges at the ends of the GPU's and CPU's road, which run with the
+crossbar's clock but maybe on the GPU's or CPU's own voltage. `buslab` holds GPU and CPU at a high clock and so at a high voltage, 3DMark does not.
 
 INT at 400 has only 725 mV on this chip and 806 mV at 560 (Samsung's table, group 8), so holding INT at 400 did not rule out VDD_INT as the crossbar's supply. The run with
 INT at 560 did: it froze as well (the voltage itself was not read back).
