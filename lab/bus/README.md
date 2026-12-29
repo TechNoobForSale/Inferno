@@ -31,8 +31,27 @@ INT levels 560, 550, 334 and 266 use too. The supply is probably VDD_MIF, becaus
 - `buslab.c`: GPU and CPU speed for each setting of RAM, crossbar and INT, in turns, with a check of the copied data.
 - `test_crossbar.py Image kallsyms.txt crossbar.ko`: the module with the kernel's own code in an emulator. `test_buslab.c`: the tool on a pretend phone.
 
-**On the phone so far** (29 December): the module loads and reads RAM 1812 MHz at 900 mV, crossbar 532 MHz. No speed test yet. The first version refused 468 and 668 because it
-expected their PLLs to be on already.
+## On the phone, 29 December: the crossbar is the limit
+
+GPU 772 MHz, 8 rounds with the settings in turns, 0 wrong data. Changes against RAM 1812, crossbar 532, INT 400:
+
+| | Base | Crossbar 468 (-12.0 %) | Crossbar 400 (-24.8 %) | RAM 1552 | RAM 1264, crossbar 468 | INT 560 |
+|---|---|---|---|---|---|---|
+| GPU read, GB/s | 12.85 | -12.0 % | -24.8 % | 0.0 % | -12.3 % | 0.0 % |
+| GPU write, GB/s | 10.03 | -11.5 % | -24.2 % | 0.0 % | -11.8 % | 0.0 % |
+| GPU copy, GB/s | 7.67 | -7.8 % | -18.9 % | -5.5 % | -19.1 % | +0.2 % |
+| CPU read, GB/s | 11.19 | -10.7 % | -23.3 % | 0.0 % | -11.3 % | -0.3 % |
+| CPU write, GB/s | 10.62 | -11.2 % | -23.8 % | -1.5 % | -14.6 % | +0.1 % |
+| CPU copy, GB/s | 17.01 | -6.0 % | -16.7 % | -7.9 % | -21.3 % | -0.2 % |
+| CPU delay, ns | 218.2 | +3.1 % | +7.6 % | +0.7 % | +5.4 % | +0.1 % |
+
+- Reads and writes of GPU **and** CPU follow the crossbar one to one and hardly notice the RAM. Copies need both.
+- INT does nothing for CPU and GPU, it stays at stock.
+- The absolute numbers are lower than those of `lab/mif` (GPU write 10.0 instead of 15.6 GB/s at the same clocks), the reason is not known. So the 29 bytes per clock above depend on the
+  test, only the proportions count.
+- The CPU may have run at the user's own clocks (2100 / 1500) instead of the test's 1600 / 1200 MHz.
+
+668 MHz has not been tested yet.
 
 ```sh
 make -C $KERNEL_OUT ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- M=$PWD modules
