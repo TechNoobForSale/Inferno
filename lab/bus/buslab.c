@@ -208,6 +208,16 @@ static void quit(int s)
 	leave();
 	_exit(128 + s);
 }
+/* our own mistake: put the clocks back first, then let Android write its crash report */
+static const int bugs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+static struct sigaction android[5];
+static void crashed(int s)
+{
+	for (int i = 0; i < 5; i++)
+		sigaction(bugs[i], &android[i], 0);
+	leave();
+	say("  buslab crashed (signal %d), the clocks are back\n", s);
+}
 static int set(const struct speed *s)
 {
 	int top = s->ram * 1000L == mif_max;
@@ -380,25 +390,26 @@ static int pin(int c)
 	CPU_SET(c, &s);
 	return sched_setaffinity(0, sizeof s, &s);
 }
-#ifndef FAKE
+/* "&": in a copy between neighbours the end of the source is the start of the target, they must not share a register */
+#if !defined(FAKE) || defined(__aarch64__)
 static void rd(const char *p, size_t n)
 {
 	const char *e = p + n;
 	__asm__ volatile("1: ldp q0,q1,[%0]\n ldp q2,q3,[%0,#32]\n prfm pldl1strm,[%0,#512]\n add %0,%0,#64\n cmp %0,%1\n b.lo 1b\n"
-		: "+r"(p) : "r"(e) : "v0", "v1", "v2", "v3", "cc", "memory");
+		: "+&r"(p) : "r"(e) : "v0", "v1", "v2", "v3", "cc", "memory");
 }
 static void cp(char *d, const char *p, size_t n)
 {
 	const char *e = p + n;
 	__asm__ volatile("1: ldp q0,q1,[%0]\n ldp q2,q3,[%0,#32]\n prfm pldl1strm,[%0,#512]\n stp q0,q1,[%1]\n stp q2,q3,[%1,#32]\n"
 		"add %0,%0,#64\n add %1,%1,#64\n cmp %0,%2\n b.lo 1b\n"
-		: "+r"(p), "+r"(d) : "r"(e) : "v0", "v1", "v2", "v3", "cc", "memory");
+		: "+&r"(p), "+&r"(d) : "r"(e) : "v0", "v1", "v2", "v3", "cc", "memory");
 }
 static void wr(char *d, size_t n)
 {
 	const char *e = d + n;
 	__asm__ volatile("movi v0.16b,#0x5a\n movi v1.16b,#0xa5\n 1: stp q0,q1,[%0]\n stp q0,q1,[%0,#32]\n add %0,%0,#64\n cmp %0,%1\n b.lo 1b\n"
-		: "+r"(d) : "r"(e) : "v0", "v1", "cc", "memory");
+		: "+&r"(d) : "r"(e) : "v0", "v1", "cc", "memory");
 }
 #endif
 static uint64_t pattern(uint64_t i)
@@ -552,6 +563,8 @@ int main(int argc, char **argv)
 	in_max = dnum(in_, "max_freq");
 	if (mif_min <= 0 || mif_max < 1552000 || in_min <= 0 || in_max < 400000)
 		return printf("Unexpected limits: RAM %ld to %ld, INT %ld to %ld\n", mif_min, mif_max, in_min, in_max), 1;
+	if (in_min == in_max)
+		return puts("An earlier test left its clocks locked. Restart the phone, load the module again, then start this again."), 1;
 	if (argc == 1) {
 		for (; ns < (int)(sizeof usual / sizeof *usual); ns++) {
 			want[ns] = usual[ns];
@@ -582,6 +595,10 @@ int main(int argc, char **argv)
 	signal(SIGTERM, quit);
 	signal(SIGHUP, quit);
 	signal(SIGPIPE, quit);
+	for (int i = 0; i < 5; i++) {
+		struct sigaction a = { .sa_handler = crashed };
+		sigaction(bugs[i], &a, &android[i]);
+	}
 	put("/sys/power/wake_lock", "buslab");
 	/* fixed CPU clocks that all 8 cores can hold for a second */
 	cpu(0, "scaling_min_freq", 1200000);

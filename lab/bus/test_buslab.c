@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * buslab.c on a pretend phone: devfreq files that behave like the kernel's, and a GPU whose speed depends on the clocks.
- *   gcc -O2 -o test_buslab test_buslab.c -lpthread && for i in 0 1 2; do ./test_buslab $i; done
+ *   gcc -O2 -o test_buslab test_buslab.c -lpthread && for i in 0 1 2 3 4; do ./test_buslab $i; done
+ * On a PC the CPU copies are plain C. To run the real ARM code, build it with -static for arm64 and use qemu-aarch64. The first version
+ * was only tested on a PC: its last copy missed the end and crashed on the phone.
  */
 #define _GNU_SOURCE
 #include <stdarg.h>
@@ -12,6 +14,8 @@
 #include <assert.h>
 #include <time.h>
 #include <unistd.h>
+#include <signal.h>
+#include <sys/wait.h>
 /* just enough of EGL and GLES */
 typedef int EGLint, GLint, GLsizei; typedef unsigned int GLuint, GLenum; typedef void *EGLDisplay, *EGLConfig, *EGLContext, *EGLSurface, *GLsync;
 enum { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_NONE, EGL_WIDTH, EGL_HEIGHT, EGL_OPENGL_ES_API, GL_COMPUTE_SHADER, GL_LINK_STATUS,
@@ -33,7 +37,7 @@ enum { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_NONE, EGL_WID
 #define glCompileShader(x) (void)x
 static int nprog; static uint32_t bound[3], cur_prog, stay; static char *mem[4];
 static uint32_t counters[4];
-static int wrong_bit;
+static int wrong_bit, crash;
 #define glCreateProgram() (nprog++)
 #define glAttachShader(a, b)
 #define glLinkProgram(x)
@@ -98,9 +102,11 @@ static int get(const char *p, char *b, size_t n)
 	if (v == -1) { printf("unknown file %s\n", p); exit(1); }
 	return snprintf(b, n, "%ld\n", v);
 }
+#ifndef __aarch64__
 static void rd(const char *p, size_t n) { volatile char x = 0; for (size_t i = 0; i < n; i += 64) x ^= p[i]; }
 static void cp(char *d, const char *p, size_t n) { memcpy(d, p, n); }
 static void wr(char *d, size_t n) { memset(d, 0x5a, n); }
+#endif
 static int find(void);
 #define FAKE
 #define main buslab_main
@@ -118,6 +124,7 @@ static void glDispatchCompute(int groups, int y, int z)
 		static const uint32_t m[4] = { 0x9e3779b1u, 0x85ebca77u, 0xc2b2ae3du, 0x27d4eb2fu };
 		for (int j = 0; j < 4; j++) { uint32_t x = i * m[j]; x ^= x >> 15; if (cur_prog == FILL) b[i][j] = x; else if (a[i][j] != x) counters[1]++, counters[2] |= a[i][j] ^ x; }
 	}
+	if (crash && cur_prog == CHECK) *(volatile int *)8 = 1;
 	if (cur_prog == G_WRITE) memset(b, 7, 4096);
 	if (cur_prog == G_COPY) { memcpy(b, a, BUF); if (wrong_bit && crossbar() == 668) b[77][1] ^= 1 << 9; }
 	if (cur_prog == CHECK) counters[3] += groups;
@@ -130,6 +137,8 @@ int main(int argc, char **argv)
 	unlink("/tmp/buslab.txt");
 	if (which == 0) { assert(!buslab_main(5, all)); }
 	else if (which == 1) { wrong_bit = 1; assert(buslab_main(4, two) == 2 && xbar == 668); }
+	else if (which == 3) { in.min = in.max = 400000; assert(buslab_main(5, all) == 1 && !changed && ram.min == 100000); in.min = 100000; in.max = 560000; }
+	else if (which == 4) { crash = 1; if (!fork()) exit(buslab_main(5, all)); int st; wait(&st); assert(WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV); puts("a crash puts the clocks back"); return 0; }
 	else { assert(buslab_main(4, no) && !changed); assert(buslab_main(3, half)); }
 	leave();
 	assert(ram.min == 100000 && ram.max == 1812000 && in.min == 100000 && in.max == 560000 && xbar == 532 && !gmin && !gmax && !refused);
