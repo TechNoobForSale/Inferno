@@ -67,6 +67,13 @@ Same evening, RAM 1812 at 900 mV, GPU 772, 8 rounds in turns, 56 to 73 °C, **0 
 
 About one minute in total, so this says nothing about stability yet. 3DMark, camera and sleep are open.
 
+**First Slingshot at 668 MHz, 18:38: the phone restarted by itself** with the bright LED, like in the GPU crashes of 26 December (the chip stopped answering). GPU 772 MHz at 819 mV (-43 mV), powered from
+a PC's USB port, weak battery. The log ends 16 s after the start, so it says nothing. Not settled yet whether it was the GPU's voltage, the battery or the crossbar. One difference to `buslab`:
+INT was held at 400 MHz there. In a game it can fall to 100, because the GPU's request for INT is switched off in Samsung's source (`GPU_PMQOS_INT_DISABLE`).
+
+For steps in between, the module slows BUS1_PLL down (536 to 664 MHz, 4 MHz apart), only while nobody uses that PLL. For tests with the camera closed. A kernel can't do it that way, because
+camera, display and INT share that PLL.
+
 The version for the kernel is `kernel/mif/bake_crossbar.py`. The module loads on such a kernel too, to compare 532 with 668.
 
 ```sh

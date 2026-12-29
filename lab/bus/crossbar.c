@@ -4,14 +4,17 @@
  *
  * All traffic to the RAM goes through the block CCORE. The RAM driver has a table with one CCORE clock for every RAM
  * level. Samsung stops at 532 MHz for the two highest levels. This module changes the entry of the highest level only.
- * Every lower level, the start, sleep and restart keep Samsung's clocks. Only the source of CCORE changes, no PLL gets
- * another speed, so no other part of the chip runs at another speed.
+ * Every lower level, the start, sleep and restart keep Samsung's clocks. With 400, 468, 532 and 668 MHz only the source of
+ * CCORE changes, no PLL gets another speed, so no other part of the chip runs at another speed.
  *
  * Linux switches a PLL off while nobody uses it, BUS1_PLL (668 MHz) most of the time. So the module switches the PLL on
  * and waits until it is steady before CCORE moves to it, and keeps it on as long as that clock is chosen.
  *
  *   cat /proc/crossbar          clocks and voltage as they are in the hardware. Changes nothing
  *   echo 668 > /proc/crossbar   668 MHz while the RAM is at its highest speed (400, 468, 532 and 668 are possible)
+ *   echo 600 > /proc/crossbar   the steps of 4 MHz from 536 to 664 MHz, for tests only: they slow BUS1_PLL down, and camera and
+ *                               display use it at times. It is changed while it is off, or not at all (EBUSY). It gets its
+ *                               668 MHz back with 668, before sleep and with rmmod
  *   echo 532 > /proc/crossbar   Samsung's clock again, so does rmmod or a restart
  *
  * It also loads on a kernel that has 668 MHz built in (kernel/mif/bake_crossbar.py). There rmmod brings back 668.
@@ -59,11 +62,16 @@ static const struct { unsigned long hz, from; int clk; u32 con, sel; const char 
 	{ 668000000, 0xffffffc001543f28UL, 8, 0x120, 1, "bus1_pll" },
 };
 #define STOCK 2
+#define FAST 3
 #define MOUT_CCORE 22
+#define BUS1_CON 0x120
+#define BUS1_M 167				/* 24 MHz * 167 / 6 = 668 MHz */
 
 static struct row *rows = (struct row *)VA_ROWS;
 static struct opp_row *opp = (struct opp_row *)VA_OPP;
 static int (*switch_ccore)(int old, int target) = (void *)VA_SWITCH;
+static unsigned long (*enable_lock)(void);	/* the lock of clk_enable() and clk_disable() */
+static void (*enable_unlock)(unsigned long flags);
 static char *data;
 static void __iomem *topc, *ccore;
 static struct clk *held;			/* the PLL this module keeps on */
@@ -129,12 +137,39 @@ static void release(struct clk *pll)
 	}
 }
 
-static bool runs(int i)
+static u32 fast_khz = 668000;		/* what BUS1_PLL has to run at */
+
+static u32 way_khz(int i)
 {
-	return (readl(topc + way[i].con) & PLL_ON) == PLL_ON && source_khz(way[i].sel) == way[i].hz / 1000;
+	return i == FAST ? fast_khz : way[i].hz / 1000;
 }
 
-/* the caller has the turn */
+static bool runs(int i)
+{
+	return (readl(topc + way[i].con) & PLL_ON) == PLL_ON && source_khz(way[i].sel) == way_khz(i);
+}
+
+/* another speed for BUS1_PLL while nobody uses it. Linux goes on thinking that it runs at 668 MHz, so the dividers stay */
+static int tune(u32 m)
+{
+	unsigned long flags;
+	int t;
+	u32 v;
+
+	for (t = 0; t < 300; t++) {
+		flags = enable_lock();
+		v = readl(topc + BUS1_CON);
+		if ((v >> 16 & 0x3ff) != m && !(v & BIT(31)))
+			writel((v & ~(0x3ff << 16)) | m << 16, topc + BUS1_CON);
+		v = readl(topc + BUS1_CON);
+		enable_unlock(flags);
+		if ((v >> 16 & 0x3ff) == m)
+			return 0;
+		usleep_range(3000, 4000);
+	}
+	return -EBUSY;
+}
+
 static int set(unsigned int mhz)
 {
 	struct mutex *lock = (struct mutex *)(data + D_LOCK);
@@ -170,7 +205,7 @@ static int set(unsigned int mhz)
 		rows[0].from = (struct sources *)way[i].from;
 		if (*(unsigned long *)(data + D_CUR_FREQ) == opp[0].khz) {
 			switch_ccore(0, 0);
-			if (!runs(i) || clock_khz(0) != mhz * 1000) {
+			if (!runs(i) || clock_khz(0) != way_khz(i)) {
 				rows[0] = old;
 				switch_ccore(0, 0);
 				ret = -EIO;
@@ -191,6 +226,35 @@ static int set(unsigned int mhz)
 	return 0;
 }
 
+/* the caller has the turn */
+static int choose(unsigned int mhz)
+{
+	bool fast = mhz >= 536 && mhz <= 668 && mhz % 4 == 0;
+	u32 m = readl(topc + BUS1_CON) >> 16 & 0x3ff;
+	int ret;
+
+	if (!fast)
+		return set(mhz);
+	if (m != mhz / 4) {
+		ret = set(STOCK_HZ / 1000000);		/* off the PLL first */
+		if (!ret)
+			ret = tune(mhz / 4);
+		if (ret)
+			return ret;
+	}
+	fast_khz = mhz * 1000;
+	return set(668);
+}
+
+/* as the kernel has it without this module */
+static int restore(void)
+{
+	int ret = set(STOCK_HZ / 1000000);
+
+	fast_khz = 4000 * BUS1_M;
+	return ret ? ret : tune(BUS1_M);
+}
+
 /* sleep always starts from Samsung's clocks */
 static int sleep_event(struct notifier_block *nb, unsigned long event, void *v)
 {
@@ -198,9 +262,9 @@ static int sleep_event(struct notifier_block *nb, unsigned long event, void *v)
 
 	mutex_lock(&turn);
 	if (event == PM_SUSPEND_PREPARE)
-		ret = set(STOCK_HZ / 1000000);
+		ret = restore();
 	else if (event == PM_POST_SUSPEND)
-		set(wanted);
+		choose(wanted);
 	mutex_unlock(&turn);
 	return ret ? NOTIFY_BAD : NOTIFY_OK;
 }
@@ -219,7 +283,7 @@ static ssize_t store(struct file *f, const char __user *from, size_t n, loff_t *
 	if (sscanf(b, "%u", &mhz) != 1)
 		return -EINVAL;
 	mutex_lock(&turn);
-	ret = set(mhz);
+	ret = choose(mhz);
 	if (!ret)
 		wanted = mhz;
 	mutex_unlock(&turn);
@@ -243,6 +307,10 @@ static int check(void)
 
 	if (kallsyms_lookup_name("exynos7_devfreq_mif_set_freq") != VA_SET_FREQ ||
 	    kallsyms_lookup_name("exynos7_devfreq_ccore_set_freq.isra.4") != VA_SWITCH)
+		return 1;
+	enable_lock = (void *)kallsyms_lookup_name("clk_enable_lock");
+	enable_unlock = (void *)kallsyms_lookup_name("clk_enable_unlock");
+	if (!enable_lock || !enable_unlock)
 		return 1;
 	data = *(char **)VA_DATA;
 	if (!data || *(unsigned long *)(data + D_SET_FREQ) != VA_SET_FREQ)
@@ -291,7 +359,7 @@ static void __exit stop(void)
 {
 	remove_proc_entry("crossbar", NULL);
 	unregister_pm_notifier(&sleeper);
-	if (set(found))
+	if (restore() || set(found))
 		pr_err("crossbar: restart the phone, %u MHz did not come back\n", found);
 	iounmap(topc);
 	iounmap(ccore);

@@ -57,7 +57,7 @@ def steady():
 for n in (1, 3): k.w32(TOPC + CON[n], k.r32(TOPC + CON[n]) & ~ON)                                # as on the phone, 29 December
 def source(sel):
     assert k.r32(TOPC + CON[sel & 3]) >> 31 and k.r32(TOPC + 0x200) >> 4 * (sel & 3) & 1, 'the crossbar has no clock'
-    return HZ[sel & 3] * 1000000 >> (sel >> 2)
+    return (HZ[sel & 3] if sel & 3 != 1 else (k.r32(TOPC + 0x120) >> 16 & 1023) * 4) * 1000000 >> (sel >> 2)
 def crossbar(): return source(k.r32(TOPC + 0x208) & 15) // ((k.r32(TOPC + 0x600) & 15) + 1) / 1e6
 
 # ---- the kernel's clock functions, on these registers ---------------------
@@ -75,7 +75,7 @@ def parent(c, p, *_):
 def rate(c, hz, *_):
     c = num(c)
     if c == 23:
-        src = source(k.r32(TOPC + 0x208) & 15); div = -(-src // hz); assert 1 <= div <= 16
+        sel = k.r32(TOPC + 0x208) & 15; src = HZ[sel & 3] * 1000000 >> (sel >> 2); div = -(-src // hz); assert 1 <= div <= 16
         k.w32(TOPC + 0x600, k.r32(TOPC + 0x600) & ~15 | div - 1); fast.append(crossbar())
     else: assert c == 20, c
     return 0
@@ -117,6 +117,10 @@ for name, f in dict(printk=lambda *a: said.append(cstr(a[0])) or 0, kallsyms_loo
                     usleep_range=lambda *_: steady() or 0, register_pm_notifier=notifier(True), unregister_pm_notifier=notifier(False),
                     memset=lambda a, c, n, *_: u.mem_write(a, bytes([c & 255]) * n) or a).items():
     if name in stubs: k.hook(stubs[name], f)
+def quiet(on):
+    def f(*_): quiet.held = on; return 0
+    return f
+k.hook('clk_enable_lock', quiet(True)); k.hook('clk_enable_unlock', quiet(False))
 k.hook(stubs['mutex_lock'], k.hooks[k.sym['mutex_lock']]); k.hook(stubs['mutex_unlock'], k.hooks[k.sym['mutex_unlock']])
 
 def write(s):
@@ -135,13 +139,15 @@ def go(new):
     elif cur > new: ccore(cur, new)
     cur = new; k.w64(DATA + 0x120, LV[new]); ram(LV[new]); return steps
 WANT = [532, 532, 468, 400, 334, 334, 266, 200, 167, 167, 133, 100, 100]
+def bus1(part): return (k.r32(TOPC + 0x120) >> 16 & 1023) * 4 / part
 def visit(top):
     for a in range(13):
         for b in range(13):
             if a == b: continue
             go(a); fast.clear(); go(b)
-            assert crossbar() == (top if b == 0 else WANT[b]), (a, b, crossbar())
-            assert max(fast) <= max(top if a == 0 or b == 0 else 0, WANT[a], WANT[b], WANT[4]), (a, b, fast)
+            want = lambda i: top if i == 0 else bus1(668 // WANT[i]) if i in (4, 5, 8, 9) else WANT[i]
+            assert crossbar() == want(b), (a, b, crossbar())
+            assert max(fast) <= max(want(a), want(b), want(4)), (a, b, fast)
 if k.r64(ROWS + 8) == 668000000:                                     # a kernel from bake_crossbar.py: the module loads there too
     visit(668); go(0); assert k.call(local['start']) == 0 and rows() == stock and refs == [1, 1, 0, 0] and '668 MHz' in read()
     for mhz, want in ((532, [1, 0, 2, 0]), (668, [1, 1, 0, 0]), (532, [1, 0, 2, 0])):
@@ -168,10 +174,19 @@ keep = rows()
 for bad in ('700\n', '0\n', 'x\n', '\n', '66800000000000000000\n'): assert write(bad) < 0 and rows() == keep and crossbar() == 668, bad
 write('532\n'); volt['uv'] = 837500; assert write('668\n') == -1 and rows() == stock and crossbar() == 532; volt['uv'] = 900000
 slow['lock'] = None; assert write('668\n') == -5 and rows() == stock and crossbar() == 532 and refs == [1, 0, 1, 0]; slow['lock'] = True
-pll(0x120, 200, 6); assert write('668\n') == -5 and rows() == stock and crossbar() == 532; pll(0x120, 167, 6)
+pll(0x120, 167, 5); assert write('668\n') == -5 and rows() == stock and crossbar() == 532; pll(0x120, 167, 6); k.w32(TOPC + 0x120, k.r32(TOPC + 0x120) & ~ON)
 assert refs == [1, 0, 1, 0]; k.w32(TOPC + 0x200, 0x101 | 1 << 16); assert write('400\n') == -5 and rows() == stock; k.w32(TOPC + 0x200, 0x101 | 2 << 16)
 print('nonsense, too little voltage and a source that never gets steady or runs at another speed are refused')
-write('668\n'); assert crossbar() == 668
+for mhz in (600, 536, 664, 600):
+    assert write('%d\n' % mhz) == 4 and crossbar() == mhz and refs == [1, 2, 0, 0] and '\ncrossbar %d kHz' % (mhz * 1000) in read(), (mhz, crossbar())
+    visit(mhz) if mhz == 600 else 0; go(0)
+go(1); assert write('532\n') == 4; go(4); assert write('640\n') == -16 and crossbar() == 300 and rows()[:32] == stock[:32]     # somebody uses the PLL
+go(0); assert write('668\n') == 4 and crossbar() == 668; visit(668); go(0); assert crossbar() == 668
+for bad in ('598', '672', '533'): assert write(bad) == -22 and crossbar() == 668
+write('600\n'); assert k.call(local['sleep_event'], 0, 3, 0) == 1 and rows() == stock and crossbar() == 532 and k.r32(TOPC + 0x120) >> 16 & 1023 == 167
+assert k.call(local['sleep_event'], 0, 4, 0) == 1 and crossbar() == 600; write('668\n')
+print('steps of 4 MHz between 532 and 668 work, and the PLL gets its speed back')
+assert crossbar() == 668
 assert k.call(local['sleep_event'], 0, 3, 0) == 1 and rows() == stock and crossbar() == 532 and refs == [1, 0, 1, 0]
 assert k.call(local['sleep_event'], 0, 4, 0) == 1 and crossbar() == 668 and refs == [1, 2, 0, 0]
 print('sleep starts at 532 MHz, 668 comes back afterwards')
