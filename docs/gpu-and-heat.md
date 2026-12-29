@@ -10,8 +10,7 @@ every S6 edge+.** For the phone: its chip is one of the weakest grades, and its 
 more for 20 MHz and still not enough, while Samsung's curve asks for about 16 mV. A weak chip alone gets steeper, it doesn't usually stop
 like that. The owner also found the higher steps more stable at lower temperatures, which speaks for a physical limit and against a fault in the code:
 more voltage adds heat, and heat takes the gained speed away again **[?]**. Another suspect is the timing of the GPU's own memories, which is fixed at
-a slow setting (below) **[?]**. **On 29 December 872 MHz ran at 925 and 937 mV, but drew wrong squares** (below). So this chip's limit is 852 MHz. Whether other chips do
-more, and whether that timing plays a part, only other phones can tell.
+a slow setting (below) **[?]**. Only other phones, or a test of that setting, can tell.
 
 ## Results on the phone
 
@@ -91,9 +90,9 @@ more, and whether that timing plays a part, only other phones can tell.
   12.9 % faster than 772 MHz. Then 3DMark Slingshot at 872 MHz, 925 mV, timing 1, on a Quick Charge 3.0 charger: **the phone switched off** within about a minute and came back in offline
   charging. With timing 3 the same step had frozen and restarted instead, so this was a different failure, as at 950 mV on 26 December. The cause wasn't looked into: the battery (3.36 V under
   load minutes before) or the current limit of the GPU's supply are possible **[?]**.
-  **29 December, about 20:40, 872 MHz once more** (owner, by eye): 900 mV crashes, 925 and 937 mV seem to run, but evenly spaced squares flicker now and then in the lower left of the screen. Mali draws the screen in
-  tiles of 16 x 16 pixels that are shared out among the 8 shader cores, so this fits one or a few cores, or their tile memory, that give wrong pixels at this speed **[?]**. The owner's verdict: the limit of this chip.
-  The crossbar was at Samsung's 532 MHz (fresh restart, version 2.0.0), so it has nothing to do with this.
+  **29 December, about 20:40, 872 MHz once more** (owner, by eye): 900 mV crashes, 925 and 937 mV seem to run, but evenly spaced squares flicker now and then in the lower left of the screen.
+  **The same squares then showed up at 772 MHz too**, so they are not a sign of 872 MHz being too fast. The crossbar was at Samsung's 532 MHz (version 2.0.0). Cause open **[?]**: a bad RAM training at the start after the crash
+  (seen on 25 December, a full minute off cured it), the RAM at 1812 MHz, files of 3DMark damaged by the crashes, or the chip.
   **The owner ended the test here. It stays unknown whether the timing is to blame or this GPU simply peaks at 852 MHz.** Still open: 872 MHz at 900 mV with timing 1, which draws less.
 - The phone's GPU driver is **r15p0** (`drivers/gpu/arm/t7xx/r15p0` in Samsung's later sources), not t72x/r5p0. Samsung's power
   allocator (IPA) is active in it from 80 degrees, but it goes by the thermistor on the board, not by the chip, so it plays no part here.
