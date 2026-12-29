@@ -13,6 +13,8 @@ VPP_MHZ = [400] * 7 + [334, 266, 234, 156, 117]                              # S
 RAM_UV = [900000, 837500, 756250, 700000] + [662500] * 9
 CCORE = [532, 532, 468, 400, 334, 334, 266, 200, 167, 167, 133, 100, 100]
 RAM_ROWS, RAM_OPP = 0xffffffc001543c38, 0xffffffc001543800
+CALLS = 0xffffffc000843288, 0xffffffc0008433f0                               # exynos7_devfreq_mif_set_freq() sets the crossbar here
+SAME, OUT = 0xffffffc00084472c, 0xffffffc0008447ec                           # exynos7_devfreq_mif_target(): compares old and new speed, and its end
 # the gates that a power domain opens first, before it gets power (pm_domains-exynos7420-cal.h)
 GATES = {'pd-vpp': 'top_aclk_vpp0_400 top_aclk_vpp1_400', 'pd-mfc': 'top_aclk_mfc_532', 'pd-mscl': 'top_aclk_mscl_532',
          'pd-disp': 'top_aclk_disp_400 top_sclk_decon_int_eclk top_sclk_decon_ext_eclk top_sclk_decon_vclk',
@@ -21,7 +23,7 @@ GATES = {'pd-vpp': 'top_aclk_vpp0_400 top_aclk_vpp1_400', 'pd-mfc': 'top_aclk_mf
          'pd-cam1': 'aclk_cam1_sclvra_491 aclk_cam1_arm_668 aclk_cam1_busperi_334 aclk_cam1_bnscsis_133 aclk_cam1_nocp_133 aclk_cam1_trex_532 sclk_isp_spi0 sclk_isp_spi1 sclk_isp_uart'}
 
 class World(clktree.Tree):
-    def __init__(self, image, kallsyms):
+    def __init__(self, image, kallsyms, int_uv=INT_UV):
         super().__init__(image, kallsyms)
         S = self.sym; self.uv = {}; self.level = 1; self.power = set(); self.sent = {}
         self.known = {}
@@ -43,7 +45,7 @@ class World(clktree.Tree):
         self.INT, self.DEV, self.DF, self.VI, self.VR = self.get(0x200), self.get(0x400), self.get(0x400), 0x11, 0x22
         for n in ('srcu_init_notifier_head', 'srcu_notifier_call_chain', 'exynos_ss_freq', '__rcu_read_lock', '__rcu_read_unlock'):
             if n in S: self.hook(n, lambda *_: 0)
-        for f, v in zip(INT_KHZ, INT_UV): assert self.call('opp_add', self.DEV, f, v) == 0
+        for f, v in zip(INT_KHZ, int_uv): assert self.call('opp_add', self.DEV, f, v) == 0
         for off, v in ((0, self.DEV), (8, self.DF), (0x10, self.VI), (0x18, 806250), (0x68, 560000), (0x98, S['exynos7_devfreq_int_set_freq']), (0xa0, S['exynos7_devfreq_int_set_volt'])): self.w64(self.INT + off, v)
         self.w32(self.INT + 0x60, 12); self.w32(self.INT + 0x64, 806250); self.w32(self.INT + 0x78, 1); self.w64(self.DF + 0x350, 560000)
         self.w64(0xffffffc001a36660, self.INT)
@@ -58,6 +60,7 @@ class World(clktree.Tree):
         for i in range(13): self.w64(RAM_OPP + 24 * i + 16, RAM_UV[i])
         self.SECOND = emu.HEAP + 0xff000
         self.hook('exynos7_devfreq_mif_set_freq', self._switch); self.hook(self.SECOND, self._second)
+        self.hook(OUT, lambda *_: (emu.END, ()))
         for n in ('DisablePhyCgEn', 'RestorePhyCgEn'): self.hook(n, lambda *_: 0)
         self.khz = 560000; self.set_int(400000)
     def volt(self, r, v): self.uv[r] = v; self.moved(); return 0
@@ -65,12 +68,16 @@ class World(clktree.Tree):
     # ---- the crossbar's two steps in exynos7_devfreq_mif_set_freq(), in Samsung's order. The rest of that function is RAM only
     def _switch(self, data, new, old, *_):
         new, old = new & 15, old & 15; assert data == self.RAM and self.RAM + 0x28 in self.own and old == self.level
-        safe = 4 if old <= 4 and new <= 4 else 7; f = 'exynos7_devfreq_ccore_set_freq.isra.4'
+        safe = 4 if old <= 4 and new <= 4 else 7; f = self.target(CALLS[0])
         if RAM_UV[new] > self.uv[self.VR]: self.volt(self.VR, RAM_UV[new])
         self.goal, self.back = new, self.u.reg_read(emu.UC_ARM64_REG_LR)
         if not (safe >= old and safe >= new): return f, (old, new)
         self.next = (safe, new); self.u.reg_write(emu.UC_ARM64_REG_LR, self.SECOND); return f, (old, safe)
-    def _second(self, *_): self.u.reg_write(emu.UC_ARM64_REG_LR, self.back); return 'exynos7_devfreq_ccore_set_freq.isra.4', self.next
+    def _second(self, *_): self.u.reg_write(emu.UC_ARM64_REG_LR, self.back); return self.target(CALLS[1]), self.next
+    def target(self, at): i = self.r32(at); assert i >> 26 == 0x25; i &= 0x3ffffff; return at + 4 * (i - (1 << 26 if i >> 25 else 0))
+    def again(self):
+        """the RAM driver's regular check, every 100 ms, when the speed stays the same"""
+        lock = self.RAM + 0x28; self.own.append(lock); f = self.LV[self.level]; self.inside(SAME, f, x22=self.level, x23=f); self.own.remove(lock)
     def ram_to(self, new):
         """what exynos7_devfreq_mif_target() does"""
         if new == self.level: return
@@ -79,12 +86,12 @@ class World(clktree.Tree):
         self.level = new; self.w64(self.RAM + 0x120, self.LV[new]); self.going = None
         self.volt(self.VR, RAM_UV[new]); self.own.remove(lock)
     going = None
-    def inside(self, f, *args):
+    def inside(self, f, *args, **regs):
         """call() with a mutex held"""
         held, self.own[:] = list(self.own), []; real = self.hooks[self.sym['mutex_lock']]
         self.own.extend(held); keep = self.own; self.own = Held(held)
         for n, g in (('mutex_lock', lambda m, *_: self.lock(m)), ('mutex_unlock', lambda m, *_: self.unlock(m))): self.hooks[self.sym[n]] = g
-        try: r = self.call(f, *args, limit=20000000)
+        try: r = self.call(f, *args, limit=20000000, **regs)
         finally: self.own = keep
         self.hooks[self.sym['mutex_lock']] = lambda m, *_: self.lock(m); self.hooks[self.sym['mutex_unlock']] = lambda m, *_: self.unlock(m)
         return r

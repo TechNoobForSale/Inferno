@@ -2,7 +2,7 @@
 
 The registers are plain memory with the few reactions that the clock code waits for. hz(name) works out from the registers, not from
 the kernel's books, what really arrives at a clock: a closed gate gives 0, an open switch without a PLL behind it 24 MHz.
-Every write to a clock register is checked (see check()), so a test only has to move things around.
+after() is called with every write to a clock register, so a test can check them all.
 """
 import os, struct, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
