@@ -67,6 +67,8 @@ Same evening, RAM 1812 at 900 mV, GPU 772, 8 rounds in turns, 56 to 73 °C, **0 
 
 About one minute in total, so this says nothing about stability yet. 3DMark, camera and sleep are open.
 
+The version for the kernel is `kernel/mif/bake_crossbar.py`. The module loads on such a kernel too, to compare 532 with 668.
+
 ```sh
 make -C $KERNEL_OUT ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- M=$PWD modules
 $NDK/aarch64-linux-android24-clang -mcpu=cortex-a57 -O2 -s -o buslab buslab.c -lEGL -lGLESv3

@@ -11,6 +11,7 @@ into Inferno. There are two ways to build it:
 |---|---|
 | `bake.py` | The patch. Compares every place with what must be there before it changes, and refuses any other kernel |
 | `cave.S` | The new code: delays, automatic voltage, sleep, unsupported RAM |
+| `bake_crossbar.py`, `cave_crossbar.S` | Crossbar at 668 instead of 532 MHz while the RAM is at the new speed, see [lab/bus](../lab/bus/README.md). Last step, after `heat/`. Not run on a phone yet |
 | `emu_bake.py`, `emu_limits.py` | Run the patched kernel's own RAM code in an emulator: all level changes, limits, heat, sleep, start |
 | `pack.sh` | Puts the kernel into a flashable zip |
 | `init.inferno.rc`, `ramdisk.sh` | The start script (fast step 30 seconds after the boot) and how the installer adds or removes it |
@@ -34,6 +35,9 @@ python3 kernel/gpu/emu_gpu.py Image.full dt.heat kallsyms.txt             # GPU 
 python3 kernel/heat/emu_heat.py Image.full dt.heat kallsyms.txt           # throttling
 python3 kernel/test_zip.py out.zip Insomniac-Kernel-Zero-G928F-GPU772.img # installer
 ```
+
+**2.1 test** (29 December, not run on a phone yet): `python3 kernel/mif/bake_crossbar.py --name "3.10.61-Insomniac Zero 2.1 test" Image.full Image.21 kallsyms.txt $LLVM`, then `pack.sh` as above.
+156 bytes differ from 2.0.0. `Image.21` e523e39c…7b39, zip d8e17ccf…91a7. The name can have 31 characters at most.
 
 **Release 2.0.0** (26 December): `Image.full` 0d8e244f…7f86, zip 643c4e80…6909. The kernel is beta 5 with another name, 16 bytes differ, and the start script
 also switches off the limits of Samsung's heat service. A first zip without that, 678f53cf…add6, was never published. The Zero repository has

@@ -13,6 +13,8 @@
  *   cat /proc/crossbar          clocks and voltage as they are in the hardware. Changes nothing
  *   echo 668 > /proc/crossbar   668 MHz while the RAM is at its highest speed (400, 468, 532 and 668 are possible)
  *   echo 532 > /proc/crossbar   Samsung's clock again, so does rmmod or a restart
+ *
+ * It also loads on a kernel that has 668 MHz built in (kernel/mif/bake_crossbar.py). There rmmod brings back 668.
  */
 #include <linux/module.h>
 #include <linux/clk.h>
@@ -65,7 +67,7 @@ static int (*switch_ccore)(int old, int target) = (void *)VA_SWITCH;
 static char *data;
 static void __iomem *topc, *ccore;
 static struct clk *held;			/* the PLL this module keeps on */
-static unsigned int wanted = STOCK_HZ / 1000000;
+static unsigned int wanted = STOCK_HZ / 1000000, found = STOCK_HZ / 1000000;	/* found: what the kernel has itself */
 static DEFINE_MUTEX(turn);
 
 static u32 pll_khz(u32 con)
@@ -182,7 +184,7 @@ static int set(unsigned int mhz)
 	}
 	release(held);
 	held = pll;
-	if (i == STOCK) {				/* Linux looks after it, as without this module */
+	if (mhz == found) {				/* Linux looks after it, as without this module */
 		release(held);
 		held = NULL;
 	}
@@ -245,7 +247,7 @@ static int check(void)
 	data = *(char **)VA_DATA;
 	if (!data || *(unsigned long *)(data + D_SET_FREQ) != VA_SET_FREQ)
 		return 2;
-	for (i = 0; i < ARRAY_SIZE(mhz); i++)
+	for (i = 1; i < ARRAY_SIZE(mhz); i++)
 		if ((u32)rows[i].level != i || rows[i].hz != mhz[i] * 1000000UL)
 			return 3;
 	for (i = 0; i < ARRAY_SIZE(way); i++) {
@@ -254,8 +256,12 @@ static int check(void)
 		if (s->n != 1 || s->pair != (int *)(way[i].from + 16) || s->pair[0] != MOUT_CCORE || s->pair[1] != way[i].clk)
 			return 4;
 	}
-	if ((unsigned long)rows[0].from != way[STOCK].from || (u32)opp[0].level || opp[0].khz < 1552000 || opp[0].khz > 2000000)
+	for (i = STOCK; i < ARRAY_SIZE(way); i++)
+		if (rows[0].hz == way[i].hz && (unsigned long)rows[0].from == way[i].from)
+			break;
+	if (i == ARRAY_SIZE(way) || (u32)rows[0].level || (u32)opp[0].level || opp[0].khz < 1552000 || opp[0].khz > 2000000)
 		return 5;
+	wanted = found = way[i].hz / 1000000;
 	return 0;
 }
 
@@ -285,8 +291,8 @@ static void __exit stop(void)
 {
 	remove_proc_entry("crossbar", NULL);
 	unregister_pm_notifier(&sleeper);
-	if (set(STOCK_HZ / 1000000))
-		pr_err("crossbar: restart the phone, 532 MHz did not come back\n");
+	if (set(found))
+		pr_err("crossbar: restart the phone, %u MHz did not come back\n", found);
 	iounmap(topc);
 	iounmap(ccore);
 }

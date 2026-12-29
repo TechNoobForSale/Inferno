@@ -23,8 +23,45 @@ w64(PROFILE + 0x10, sym['exynos7_devfreq_mif_target']); w64(GOV + 0x20, stub('go
 HEAT = 0xffffffc001542758; w64(HEAT + 0xa0, 0); w32(HEAT + 0x98, 500)
 want = {'gov': TOP}; off_opps = set(); cl = []; bts = []; order = []
 
+# ---- the crossbar: Samsung's own switching code on a model of its PLLs. bake_crossbar.py makes 668 MHz of level 0 ----
+XB = [r64(0xffffffc001543c38 + 32 * i + 8) // 1000000 for i in range(13)]; assert XB[0] in (532, 668) and XB[1:6] == [532, 468, 400, 334, 334]
+IN = {7: (0, 1), 8: (1, 1), 9: (2, 1), 10: (3, 1), 11: (0, 2), 12: (1, 2), 13: (2, 2), 14: (3, 2), 15: (0, 4), 16: (1, 4), 17: (2, 4), 18: (3, 4)}
+CON, xb = 0x10570120, dict(pll=2, by=1, div=1, refs=[1, 0, 1, 0], lock=0, dead=False, waits=0, fell=0)
+def pll(i, by):
+    xb['refs'][i] += by; assert xb['refs'][i] >= 0
+    if i == 1:
+        if not xb['refs'][1]: regs[CON] = 167 << 16 | 6 << 8; xb['lock'] = 0
+        elif not regs.get(CON, 0) >> 31: regs[CON] = 1 << 31 | 167 << 16 | 6 << 8; xb['lock'] = random.randrange(8)
+def locked():
+    if xb['dead'] or not regs[CON] >> 31: return False
+    if xb['lock'] == 0: regs[CON] |= 1 << 29
+    return regs[CON] >> 29 & 1
+def crossbar(): return [400, 668, 532, 468][xb['pll']] / xb['by'] / xb['div']
+def xb_call(n):
+    """None: not about the crossbar"""
+    if n == '__udelay' and ga(0) == 10: xb['lock'] = max(0, xb['lock'] - 1); xb['waits'] += 1; locked(); return 0
+    if n in ('clk_enable', 'clk_disable') and ga(0) == CLK + 0x800:
+        pll(1, 1 if n == 'clk_enable' else -1); locked(); return 0
+    if n in ('clk_prepare', 'clk_unprepare') and ga(0) == CLK + 0x800: xb['ready'] = xb.get('ready', 0) + (1 if n == 'clk_prepare' else -1); return 0
+    if n == 'clk_set_parent' and ga(0) == CLK + 0x1600:
+        new = IN[(ga(1) - CLK) // 0x100]; assert ga(1) - CLK & 0xff == 0
+        if new == (xb['pll'], xb['by']): return 0
+        pll(new[0], 1); old = xb['pll']
+        if new == (1, 1): assert locked(), 'the crossbar moved to a PLL that is not steady'
+        xb['pll'], xb['by'] = new; pll(old, -1); fast(); return 0
+    if n == 'clk_set_rate' and ga(0) == CLK + 0x1700:
+        xb['div'] = 1; xb['div'] = -(-round(crossbar()) * 1000000 // ga(1)); fast(); return 0
+    if n == 'clk_get_rate' and ga(0) >= CLK: return 0
+def fast():
+    if crossbar() > 532: assert S['mux'] == 'pll' and S['now'][0] * 1000 == TOP and S['uv'] >= 900000, 'too early for %g MHz' % crossbar()
+
 base_call = call
 def call(n):
+    if n == 'exynos7_devfreq_ccore_set_freq.isra.4': S['ccore'] = ga(1); return None      # the real one
+    v = xb_call(n)
+    if v is not None: return v
+    if crossbar() > 532:                                                 # the crossbar goes down before anything else does
+        assert n != 'clk_set_parent' and not (n == 'regulator_set_voltage' and ga(1) & 0xffffffff < 900000), n
     if n == 'governor': w64(ga(1), want['gov']); return 0
     if n == 'dev_get_drvdata': assert ga(0) == DEV; return DATA
     if n == 'devfreq_recommended_opp':                                   # flags 1: not above, 0: not below
@@ -46,7 +83,7 @@ def call(n):
     return base_call(n)
 for n in ('dev_get_drvdata', 'devfreq_recommended_opp', 'opp_get_freq', 'opp_get_voltage', 'opp_disable', 'exynos7420_cl_dvfs_stop',
           'exynos7420_cl_dvfs_start', 'exynos7_update_bts_param', 'pm_qos_update_request', 'rcu_read_lock', 'rcu_read_unlock',
-          '__rcu_read_lock', '__rcu_read_unlock', 'exynos_ss_freq', 'devfreq_update_status', 'dev_err', 'mod_delayed_work_on', 'queue_delayed_work_on', 'warn_slowpath_fmt'):
+          '__rcu_read_lock', '__rcu_read_unlock', '__udelay', 'clk_get_rate', 'exynos_ss_freq', 'devfreq_update_status', 'dev_err', 'mod_delayed_work_on', 'queue_delayed_work_on', 'warn_slowpath_fmt'):
     if n in sym:
         if sym[n] not in hooks: u.hook_add(UC_HOOK_CODE, on_code, begin=sym[n], end=sym[n])
         hooks[sym[n]] = n
@@ -77,6 +114,7 @@ def check(lv):
     mhz, uv, rows = S['now']
     assert abs(mhz * 1000 - FREQ[lv]) <= 1000 and S['mux'] == 'pll' and uv >= UVS[lv], (lv, S['now'])
     assert UVS[lv] <= S['uv'] <= UVS[lv] + (200000 if S.get('asleep') else 56250 if lv > 1 else 0), (lv, S['uv'])     # Samsung leaves its bus PLL margin on at times
+    assert round(crossbar()) == (532 if lv == 0 and xb['dead'] else XB[lv]) and xb['refs'] == [1 + (xb['pll'] == 0)] + [int(xb['pll'] == i) for i in (1, 2, 3)] and not xb.get('ready'), (lv, xb)
     assert rows == [rows[0]] * 4 and offs() == (LANES if lv == 0 else [0] * 8), (lv, offs())
     return rows[0]
 
@@ -109,7 +147,13 @@ for _ in range(400):
 for mhz, uv, *_ in S['runs']: assert uv >= UVS[min(range(13), key=lambda i: abs(FREQ[i] / 1000 - mhz))]
 assert seen[1] == (0x23, 0x46588652, 0x4732BBE0, 0x404A0336, 0x4E03, 0x60E)      # Samsung's 1552 row, untouched
 if cur != 1: go(1)
-print('switching passed,', len(S['runs']), 'random switches')
+print('switching passed,', len(S['runs']), 'random switches, crossbar', XB[:5])
+if XB[0] == 668:
+    assert xb['waits'], 'it never had to wait'
+    xb['dead'] = True
+    for a in (1, 5, 9, 1): go(a); go(0); assert crossbar() == 532
+    go(1); xb['dead'] = False; go(0); assert crossbar() == 668; go(1)
+    print('a source that never gets steady leaves the crossbar at 532 MHz')
 
 # ---- the driver's own entry: limits, automatic voltage control ------------
 def update():

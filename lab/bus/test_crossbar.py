@@ -142,6 +142,13 @@ def visit(top):
             go(a); fast.clear(); go(b)
             assert crossbar() == (top if b == 0 else WANT[b]), (a, b, crossbar())
             assert max(fast) <= max(top if a == 0 or b == 0 else 0, WANT[a], WANT[b], WANT[4]), (a, b, fast)
+if k.r64(ROWS + 8) == 668000000:                                     # a kernel from bake_crossbar.py: the module loads there too
+    visit(668); go(0); assert k.call(local['start']) == 0 and rows() == stock and refs == [1, 1, 0, 0] and '668 MHz' in read()
+    for mhz, want in ((532, [1, 0, 2, 0]), (668, [1, 1, 0, 0]), (532, [1, 0, 2, 0])):
+        assert write('%d\n' % mhz) == 4 and crossbar() == mhz and refs == want, (mhz, refs)
+        visit(mhz); go(0)
+    k.call(local['stop']); assert rows() == stock and crossbar() == 668 and refs == [1, 1, 0, 0] and not proc.pop('sleep', 0) and not proc
+    print('a kernel with 668 MHz built in: switching to 532 and back works, rmmod brings back 668\nALL PASSED'); sys.exit()
 visit(532)
 print('stock: %d level changes give %s MHz' % (13 * 12, ' '.join(map(str, WANT))))
 
