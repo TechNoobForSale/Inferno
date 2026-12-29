@@ -82,11 +82,13 @@ More Slingshot runs the same evening, all with a restart (not a full power-off) 
 | 18:47 | 668 | 862.5 mV (stock) | | froze, the earliest of all |
 | 18:51 | 668 | 862.5 mV | INT from 400, RAM at 1812 | froze |
 | 18:57 | **532** | 862.5 mV | RAM at 1812, no module | **passed** |
+| 19:04 | 668 | 862.5 mV | INT from 560, RAM at 1812 | froze |
 
-So **668 MHz at 900 mV is the cause**, not the GPU's undervolt, not the changes between RAM levels. The clean minute in `buslab` did not show it, only 3DMark did. Next: more voltage, first
-VDD_INT (INT from 560), then VDD_MIF.
+So **668 MHz at 900 mV is the cause**, not the GPU's undervolt, not the changes between RAM levels. The clean minute in `buslab` did not show it, only 3DMark did. Next: more voltage on
+VDD_MIF.
 
-INT at 400 has only 725 mV on this chip and 806 mV at 560 (Samsung's table, group 8), so holding INT at 400 did not rule out VDD_INT as the crossbar's supply.
+INT at 400 has only 725 mV on this chip and 806 mV at 560 (Samsung's table, group 8), so holding INT at 400 did not rule out VDD_INT as the crossbar's supply. The run with
+INT at 560 did: it froze as well (the voltage itself was not read back).
 
 For steps in between, the module slows BUS1_PLL down (536 to 664 MHz, 4 MHz apart), only while nobody uses that PLL. For tests with the camera closed. A kernel can't do it that way, because
 camera, display and INT share that PLL.
