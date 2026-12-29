@@ -27,6 +27,8 @@ INT levels 560, 550, 334 and 266 use too. The supply is probably VDD_MIF, becaus
 532 MHz at 800 mV already (RAM at 1464), at 1812 it is 900 mV.
 
 - `crossbar.c`: module with `/proc/crossbar`. Reads the clocks, and sets 400, 468, 532 or 668 MHz for the highest RAM level only. Refuses more than 532 below 875 mV.
+  A second number (`668 925`) gives the RAM controller (`vdd_mif`) 912.5, 925 or 937.5 mV instead of 900 at the highest RAM level only. Samsung's own table ends at 937.5 mV (1552 MHz, weakest
+  chips), more is refused. Never run on a phone yet.
   Sleep always starts at Samsung's 532.
 - `buslab.c`: GPU and CPU speed for each setting of RAM, crossbar and INT, in turns, with a check of the copied data.
 - `test_crossbar.py Image kallsyms.txt crossbar.ko`: the module with the kernel's own code in an emulator. `test_buslab.c`: the tool on a pretend phone.
@@ -70,6 +72,21 @@ About one minute in total, so this says nothing about stability yet. 3DMark, cam
 **First Slingshot at 668 MHz, 18:38: the phone restarted by itself** with the bright LED, like in the GPU crashes of 26 December (the chip stopped answering). GPU 772 MHz at 819 mV (-43 mV), powered from
 a PC's USB port, weak battery. The log ends 16 s after the start, so it says nothing. Not settled yet whether it was the GPU's voltage, the battery or the crossbar. One difference to `buslab`:
 INT was held at 400 MHz there. In a game it can fall to 100, because the GPU's request for INT is switched off in Samsung's source (`GPU_PMQOS_INT_DISABLE`).
+
+More Slingshot runs the same evening, all with a restart (not a full power-off) after each crash:
+
+| Time | Crossbar | GPU 772 at | Held | Result |
+|---|---|---|---|---|
+| 18:38 | 668 | 819 mV, PC's USB port | | restart with bright LED |
+| 18:44 | 668 | 830 mV, charger | | got much further, then off (offline charging), no freeze seen |
+| 18:47 | 668 | 862.5 mV (stock) | | froze, the earliest of all |
+| 18:51 | 668 | 862.5 mV | INT from 400, RAM at 1812 | froze |
+| 18:59 | **532** | 862.5 mV | INT from 400, RAM at 1812 | **hung too**, as reported by the owner |
+
+So **668 MHz is not proven to be the cause.** The GPU's undervolt isn't it alone either. Possible as well: a bad RAM training after a crash (seen on 25 December: a wrong bit at stock speed, gone after a
+full minute without power), the weak battery, heat, the RAM at 1812. Every freeze needs a full minute off, with the cable out, before the next run counts. Open: a clean run at 532.
+
+INT at 400 has only 725 mV on this chip and 806 mV at 560 (Samsung's table, group 8), so holding INT at 400 did not rule out VDD_INT as the crossbar's supply.
 
 For steps in between, the module slows BUS1_PLL down (536 to 664 MHz, 4 MHz apart), only while nobody uses that PLL. For tests with the camera closed. A kernel can't do it that way, because
 camera, display and INT share that PLL.

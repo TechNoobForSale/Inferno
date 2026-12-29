@@ -15,6 +15,9 @@
  *   echo 600 > /proc/crossbar   the steps of 4 MHz from 536 to 664 MHz, for tests only: they slow BUS1_PLL down, and camera and
  *                               display use it at times. It is changed while it is off, or not at all (EBUSY). It gets its
  *                               668 MHz back with 668, before sleep and with rmmod
+ *   echo 668 925 > /proc/crossbar   the same with more voltage for the RAM controller (vdd_mif) at the highest RAM speed only:
+ *                               912, 925 or 937 mV (912.5 and 937.5). Without the second number it keeps the kernel's own, 900 mV.
+ *                               937.5 is what Samsung gives the weakest chips at 1552 MHz, more is refused
  *   echo 532 > /proc/crossbar   Samsung's clock again, so does rmmod or a restart
  *
  * It also loads on a kernel that has 668 MHz built in (kernel/mif/bake_crossbar.py). There rmmod brings back 668.
@@ -36,9 +39,12 @@
 #define VA_DATA		0xffffffc001a36648UL	/* pointer to struct devfreq_data_mif */
 #define D_VDD		0x10
 #define D_LOCK		0x28
+#define D_VOLT_MAX	0x11c			/* the driver never asks for more than this */
 #define D_CUR_FREQ	0x120
 #define D_SET_FREQ	0x148
 #define VA_SET_FREQ	0xffffffc000843034UL
+#define VA_SET_VOLT	0xffffffc000842fd8UL	/* exynos7_devfreq_mif_set_volt(data, uV, highest uV) */
+#define VA_UV_OFFSET	0xffffffc001540530UL	/* the kernel's own undervolt, one word per level */
 #define VA_SWITCH	0xffffffc000841c64UL	/* exynos7_devfreq_ccore_set_freq(old level, new level) */
 #define VA_ROWS		0xffffffc001543c38UL	/* aclk_ccore_532[], one row per RAM level */
 #define VA_OPP		0xffffffc001543800UL	/* devfreq_mif_opp_list[] */
@@ -69,6 +75,7 @@ static const struct { unsigned long hz, from; int clk; u32 con, sel; const char 
 
 static struct row *rows = (struct row *)VA_ROWS;
 static struct opp_row *opp = (struct opp_row *)VA_OPP;
+static int (*set_volt)(char *data, unsigned long uv, unsigned long most) = (void *)VA_SET_VOLT;
 static int (*switch_ccore)(int old, int target) = (void *)VA_SWITCH;
 static unsigned long (*enable_lock)(void);	/* the lock of clk_enable() and clk_disable() */
 static void (*enable_unlock)(unsigned long flags);
@@ -76,6 +83,7 @@ static char *data;
 static void __iomem *topc, *ccore;
 static struct clk *held;			/* the PLL this module keeps on */
 static unsigned int wanted = STOCK_HZ / 1000000, found = STOCK_HZ / 1000000;	/* found: what the kernel has itself */
+static u32 own_uv, own_most, wanted_uv;	/* the kernel's voltage at the highest level and its limit, and the one chosen here */
 static DEFINE_MUTEX(turn);
 
 static u32 pll_khz(u32 con)
@@ -117,6 +125,7 @@ static int show(struct seq_file *m, void *v)
 	mutex_lock(lock);
 	seq_printf(m, "RAM %u MHz, wanted %lu, at %d uV\n", pll_khz(0x150) / 2000, *(unsigned long *)(data + D_CUR_FREQ) / 1000,
 		   regulator_get_voltage(*(struct regulator **)(data + D_VDD)));
+	seq_printf(m, "highest RAM speed gets %llu uV\n", opp[0].uv);
 	seq_printf(m, "crossbar %u kHz, its slow part %u kHz, chosen for RAM %llu: %llu MHz\n", clock_khz(0),
 		   clock_khz(0) / ((readl(ccore + 0x600) & 7) + 1), opp[0].khz / 1000, rows[0].hz / 1000000);
 	seq_printf(m, "INT: BUS0 %u kHz, BUS1 %u kHz\n", clock_khz(8), clock_khz(12));
@@ -226,8 +235,35 @@ static int set(unsigned int mhz)
 	return 0;
 }
 
-/* the caller has the turn */
-static int choose(unsigned int mhz)
+/* the voltage of the highest RAM level. All other levels keep theirs */
+static int volts(u32 uv)
+{
+	struct mutex *lock = (struct mutex *)(data + D_LOCK);
+	struct regulator *vdd = *(struct regulator **)(data + D_VDD);
+	u32 *most = (u32 *)(data + D_VOLT_MAX);
+	int ret = 0;
+
+	mutex_lock(lock);
+	if (opp[0].uv != uv) {
+		u32 old = opp[0].uv;
+
+		opp[0].uv = uv;
+		*most = max(uv, own_most);
+		if (*(unsigned long *)(data + D_CUR_FREQ) == opp[0].khz) {
+			set_volt(data, uv, uv + 12500);
+			if (regulator_get_voltage(vdd) != uv) {
+				opp[0].uv = old;
+				*most = max(old, own_most);
+				set_volt(data, old, old + 12500);
+				ret = -EIO;
+			}
+		}
+	}
+	mutex_unlock(lock);
+	return ret;
+}
+
+static int clocks(unsigned int mhz)
 {
 	bool fast = mhz >= 536 && mhz <= 668 && mhz % 4 == 0;
 	u32 m = readl(topc + BUS1_CON) >> 16 & 0x3ff;
@@ -246,12 +282,26 @@ static int choose(unsigned int mhz)
 	return set(668);
 }
 
+/* more voltage comes before the clock, less after it. The caller has the turn */
+static int choose(unsigned int mhz, u32 uv)
+{
+	u32 old = opp[0].uv;
+	int ret = uv > old ? volts(uv) : 0;
+
+	if (ret)
+		return ret;
+	ret = clocks(mhz);
+	return volts(ret ? old : uv) ?: ret;
+}
+
 /* as the kernel has it without this module */
 static int restore(void)
 {
 	int ret = set(STOCK_HZ / 1000000);
 
 	fast_khz = 4000 * BUS1_M;
+	if (!ret)
+		ret = volts(own_uv);
 	return ret ? ret : tune(BUS1_M);
 }
 
@@ -264,7 +314,7 @@ static int sleep_event(struct notifier_block *nb, unsigned long event, void *v)
 	if (event == PM_SUSPEND_PREPARE)
 		ret = restore();
 	else if (event == PM_POST_SUSPEND)
-		choose(wanted);
+		choose(wanted, wanted_uv);
 	mutex_unlock(&turn);
 	return ret ? NOTIFY_BAD : NOTIFY_OK;
 }
@@ -273,19 +323,31 @@ static struct notifier_block sleeper = { .notifier_call = sleep_event };
 
 static ssize_t store(struct file *f, const char __user *from, size_t n, loff_t *pos)
 {
-	unsigned int mhz;
+	static const u32 more[] = { 912500, 925000, 937500 };
+	unsigned int mhz, mv, i;
+	u32 uv = own_uv;
 	char b[16];
 	int ret;
 
 	if (n >= sizeof(b) || copy_from_user(b, from, n))
 		return -EINVAL;
 	b[n] = 0;
-	if (sscanf(b, "%u", &mhz) != 1)
+	ret = sscanf(b, "%u %u", &mhz, &mv);
+	if (ret < 1)
 		return -EINVAL;
+	if (ret == 2 && mv != own_uv / 1000) {
+		for (i = 0; i < ARRAY_SIZE(more) && more[i] / 1000 != mv; i++)
+			;
+		if (i == ARRAY_SIZE(more) || more[i] < own_uv || *(s32 *)VA_UV_OFFSET)
+			return -EINVAL;
+		uv = more[i];
+	}
 	mutex_lock(&turn);
-	ret = choose(mhz);
-	if (!ret)
+	ret = choose(mhz, uv);
+	if (!ret) {
 		wanted = mhz;
+		wanted_uv = uv;
+	}
 	mutex_unlock(&turn);
 	return ret ? ret : n;
 }
@@ -306,6 +368,7 @@ static int check(void)
 	int i;
 
 	if (kallsyms_lookup_name("exynos7_devfreq_mif_set_freq") != VA_SET_FREQ ||
+	    kallsyms_lookup_name("exynos7_devfreq_mif_set_volt") != VA_SET_VOLT ||
 	    kallsyms_lookup_name("exynos7_devfreq_ccore_set_freq.isra.4") != VA_SWITCH)
 		return 1;
 	enable_lock = (void *)kallsyms_lookup_name("clk_enable_lock");
@@ -329,7 +392,11 @@ static int check(void)
 			break;
 	if (i == ARRAY_SIZE(way) || (u32)rows[0].level || (u32)opp[0].level || opp[0].khz < 1552000 || opp[0].khz > 2000000)
 		return 5;
+	if (opp[0].uv < 800000 || opp[0].uv > 900000)
+		return 6;
 	wanted = found = way[i].hz / 1000000;
+	own_uv = wanted_uv = opp[0].uv;
+	own_most = *(u32 *)(data + D_VOLT_MAX);
 	return 0;
 }
 

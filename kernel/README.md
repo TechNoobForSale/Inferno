@@ -11,7 +11,7 @@ into Inferno. There are two ways to build it:
 |---|---|
 | `bake.py` | The patch. Compares every place with what must be there before it changes, and refuses any other kernel |
 | `cave.S` | The new code: delays, automatic voltage, sleep, unsupported RAM |
-| `bake_crossbar.py`, `cave_crossbar.S` | Crossbar at 668 instead of 532 MHz while the RAM is at the new speed, see [lab/bus](../lab/bus/README.md). Last step, after `heat/`. Not run on a phone yet |
+| `bake_crossbar.py`, `cave_crossbar.S` | Crossbar at 668 instead of 532 MHz while the RAM is at the new speed, see [lab/bus](../lab/bus/README.md). Last step, after `heat/`. Not run on a phone yet, held back until 3DMark passes with the module at 668 |
 | `emu_bake.py`, `emu_limits.py` | Run the patched kernel's own RAM code in an emulator: all level changes, limits, heat, sleep, start |
 | `pack.sh` | Puts the kernel into a flashable zip |
 | `init.inferno.rc`, `ramdisk.sh` | The start script (fast step 30 seconds after the boot) and how the installer adds or removes it |
