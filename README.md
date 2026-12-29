@@ -14,13 +14,33 @@ rebuilt byte for byte.
 | Copying memory | 10.2 GB/s | 11.3 GB/s | +11 % |
 
 The copy speed was measured with the lab module at the same speed and voltage, 988 GB without wrong data. Reading and writing
-alone gain less, because something else in the chip limits them before the RAM does ([findings](docs/findings.md)).
+alone gain less, because the crossbar between CPU, GPU and RAM limits them before the RAM does. See the next section.
+
+## New on 29 December: the crossbar, from 532 to 632 MHz
+
+Everything between the CPU, the GPU and the RAM passes one crossbar (`aclk_ccore_532`), and Samsung runs it at 532 MHz however fast the RAM is. Reads and writes of CPU **and** GPU follow its clock one to one
+and hardly notice the RAM:
+
+| Against RAM 1812, crossbar 532 | RAM 1552 | Crossbar 468 (-12.0 %) | Crossbar 668 (+25.6 %) |
+|---|---:|---:|---:|
+| GPU read | 0.0 % | -12.0 % | +23.1 % |
+| GPU write | 0.0 % | -11.5 % | +23.9 % |
+| CPU read | 0.0 % | -10.7 % | +13.4 % |
+| CPU write | -1.5 % | -11.2 % | +18.8 % |
+
+- **632 MHz (+18.8 %) passed 3DMark Slingshot** at the normal 900 mV, and 600 MHz passed it three times. 668 MHz crashed it six times out of six, with more voltage too. Nothing in between was tried.
+- The clock is borrowed from the video decoder's PLL while nobody uses it, 97.8 % of the time in Slingshot. The storage, the camera and the decoder get their normal speed back first, every time.
+- It ships in **[Insomniac Kernel Zero 3.0.0](https://github.com/TechNoobForSale/Insomniac-Kernel-Zero)**, 30 seconds after the boot together with the RAM. The kernel passed its tests in the emulator. The runs above used a module that does the same.
+
+Everything about it, with all runs and traps: **[lab/bus/README.md](lab/bus/README.md)**.
+
+## The RAM
 
 **How well is it tested?** On one phone. 1792 MHz passed 3DMark Slingshot Extreme Unlimited, and its owner has used it without a
 crash since 26 December 2026, so not for long yet. 1856 and 1872 MHz were just as clean in memory tests and still crashed in
 3DMark, so please do the test below.
 
-**The newer kernel is [Insomniac Kernel Zero 2](https://github.com/TechNoobForSale/Insomniac-Kernel-Zero):** 1812 MHz RAM, GPU steps above 852 MHz and
+**The newer kernel is [Insomniac Kernel Zero 3](https://github.com/TechNoobForSale/Insomniac-Kernel-Zero):** the crossbar at 632 MHz, 1812 MHz RAM, GPU steps above 852 MHz and
 gradual throttling. 1812 MHz passed 3DMark Slingshot several times on the same phone. The two kernels below are the RAM work on its own:
 
 | | RAM | For |
@@ -91,7 +111,8 @@ of speeds has changed, so the values could land on the wrong ones.
 - Why 1856 and 1872 MHz fail in 3DMark although memory tests pass, see [open ends](docs/open-ends.md).
 - Long sleep and screen-off music have not been measured. The kernel code for it passes in an emulator.
 - Battery life and heat against stock have not been compared. The hottest sensor showed 65 °C under full load.
-- How many phones reach 1792 MHz.
+- How many phones reach 1792 MHz, and how many take the crossbar at 632.
+- How far the crossbar goes between 632 and 668 MHz, and which supply feeds it.
 
 Ideas and untested leads, with everything needed to continue: [docs/open-ends.md](docs/open-ends.md).
 
@@ -105,6 +126,8 @@ Ideas and untested leads, with everything needed to continue: [docs/open-ends.md
 | [research/addresses.md](research/addresses.md) | Every hardware and kernel address, and every place the patch changes |
 | [research/logs/](research/logs/) | What the phone printed, and all 77 measured steps as a table |
 | [docs/open-ends.md](docs/open-ends.md) | The 3DMark question, data lines, 1936 MHz and up, read latency 36, tighter timings |
+| [lab/bus/README.md](lab/bus/README.md) | **The crossbar**: measurements, who shares its clock, all 3DMark runs, how the kernel borrows the PLL |
+| [docs/gpu-and-heat.md](docs/gpu-and-heat.md) | The GPU above 852 MHz, throttling, Samsung's heat service |
 | [docs/porting.md](docs/porting.md) | The change in terms of Samsung's source, for other kernels |
 | [kernel/](kernel/) | The kernel patch, its emulator test and the packing script |
 | [lab/](lab/) | Module and test tool for trying speeds without flashing |

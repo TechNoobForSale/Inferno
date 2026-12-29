@@ -69,6 +69,11 @@ The 1792 MHz row keeps the JEDEC minimums in nanoseconds. Nobody has tried less.
 5 % and latency 4 %, so this could bring more than another 16 MHz. The formula for each field is in `lab/mif/mif_rows.h`. Refresh times
 (`tRFC`) are the risky ones, because errors there depend on heat and appear late.
 
+## The crossbar above 632 MHz
+
+632 MHz passes 3DMark, 668 crashes it, 640 to 656 were not tried (`lab/bus/crossbar.c` takes them in steps of 8). More voltage on the RAM controller (937.5 mV) or on INT (806 mV) didn't save 668, so it isn't known which supply feeds the crossbar.
+Whoever finds it might get 668 MHz. How much 632 MHz brings in GB/s isn't measured yet either: `buslab 8 1812:532 1812:632`, a minute.
+
 ## Sleep, battery, heat
 
 - `miflab sleep 15` with the cable out: does all data survive sleep at 1792 MHz? Repeat it with music and the screen off.

@@ -284,7 +284,7 @@ throttling as on the InsomniacQ63, and the RAM's heat limit at level 6. That is 
 - **1616 MHz is slower than 1600**, because the timings get one unit longer there in several places.
 - **Stock over 31 runs:** read 17.5 to 18.5, write 15.1 to 15.8, copy 9.8 to 10.3 GB/s, latency 237 to 279 ns. The latency changed more from run to
   run than from speed to speed, so no gain can be claimed there.
-- **Reading and writing alone** gained 5 to 6 % and 2 % at 1872 to 1936 MHz. Something else in the chip limits them.
+- **Reading and writing alone** gained 5 to 6 % and 2 % at 1872 to 1936 MHz. Something else in the chip limits them. (Found on 29 December: the crossbar, section 16.)
 - **Temperature:** 56 to 66 °C at the hottest sensor in all of these. Nothing here has been tested cold or above 66 °C.
 
 ## 13. Every wrong bit
@@ -344,6 +344,26 @@ Made from the log with `logs/wrong_bits.py`.
 - **`dmesg` is restricted** on this kernel. Modules should answer through `/proc`.
 - **Ctrl+C in the Windows console** kills the test on the phone. The module now goes back to stock by itself when that happens.
 
+## 16. 29 December: the crossbar
+
+The missing gain in reads and writes had been in our own table since 25 December: 29 bytes per clock of `aclk_ccore_532`, at every RAM speed. All numbers are in [lab/bus/README.md](../lab/bus/README.md).
+
+| Time | What | Result |
+|---|---|---|
+| 15:42 | The owner drops the GPU's memory timing and asks for crossbar and INT | |
+| until 18:30 | `buslab`: RAM, crossbar and INT in turns | Reads and writes follow the crossbar one to one, INT does nothing |
+| 18:32 | Crossbar at 668 MHz (BUS1_PLL), one minute of `buslab` | +23 % GPU read, +24 % GPU write, no wrong data |
+| 18:38 to 19:08 | Slingshot at 668, six runs: less undervolt, INT 400 and 560, RAM held, RAM controller at 937.5 mV | **Crashed six times.** With the crossbar at 532 and all else the same it passed |
+| 19:18, 19:31 | 600 MHz, BUS1_PLL slowed down | Passed twice |
+| 19:31 | `crosswatch`: who else uses BUS1_PLL | Display and **storage**, 41 % of the time. The owner stops this way: nobody gets a slower clock |
+| 20:06 to 20:12 | 600 MHz borrowed from MFC_PLL, first module | Refused to start: the bootloader sets 468 MHz with other dividers than Samsung's source. Next one works |
+| 20:17 | Slingshot, 600 MHz, nothing held | Passed, 93.7 % of the time at 600 |
+| 20:37 | Slingshot, 632 MHz, the PLL comes back at once | **Passed, 97.8 %** |
+| 20:39 | Kernel 3.0.0 with 632 MHz | Built, passes all emulator and installer tests |
+| 20:40 | GPU at 872 MHz again | 900 mV crashes, 925 and 937 mV seem to run. Flickering squares: the same ones at stock clocks, so 3DMark or the driver |
+
+What we got wrong that day: INT's voltage as a suspect (the owner doubted it, and he was right), "the storage doesn't use this PLL" (it does, the bootloader has set it), and the squares as a sign of the GPU's limit.
+
 ## Decisions, and whose they were
 
 | Decision | Why |
@@ -353,5 +373,8 @@ Made from the log with `logs/wrong_bits.py`.
 | Samsung's refresh rates stay in the public kernel | The bad cell is one phone's problem |
 | The bad cell is documented, not blocked | It rarely shows and the block was never tried |
 | Samsung's module check stays off | The owner takes responsibility for it. How to keep it: [kernel/README.md](../kernel/README.md) |
+| Crossbar at 632 MHz, nothing above it tried | "648 is flying too close to the sun". The owner's choice |
+| Nobody gets a slower clock for the crossbar | The storage and the camera matter more. The owner's rule |
+| An off switch in the 30 seconds after the boot | A phone that freezes at these speeds can be told by adb to stay at stock |
 | No port to the S6 and S6 edge by us | Nobody here has one to test |
 | First plan for the daily speed: well below the first failure | Sensible, but the first failure of the wrong test. 3DMark decides |

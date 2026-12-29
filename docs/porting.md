@@ -68,6 +68,12 @@ Set `max_freq` of the devfreq device to 1552000 at probe, and raise it when Andr
 does that 30 seconds after the boot. A phone that can't take 1792 MHz then still boots, and can be repaired from Android
 or TWRP.
 
+## 7. The crossbar
+
+`aclk_ccore_532[]` in `drivers/devfreq/exynos7420_bus.c` holds the crossbar's clock for each RAM level. Don't just put a faster PLL there: BUS1_PLL and MFC_PLL are shared with the storage and others, in ways that the bootloader sets and Samsung's tables
+don't show. With the source at hand, the same thing as our patch is: take MFC_PLL in the RAM driver when it goes to its highest level and the PLL is off, give it back in the PLL's `enable`, take it again in its `disable`, and move `aclk_vpp0_400[]` and
+`aclk_vpp1_400[]` from MFC_PLL to CCI_PLL at INT 266, 200 and 100, with the INT voltage of the next higher level. `kernel/mif/cave_crossbar.S` has the exact order, [lab/bus/README.md](../lab/bus/README.md) the reasons.
+
 ## Galaxy S6 and S6 edge
 
 Same chip and same driver, so the tables, the delays and the moment to change them should carry over. What has to be

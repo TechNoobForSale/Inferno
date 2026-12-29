@@ -191,3 +191,9 @@ Android off that 4 KB page. It has not been tried on a phone.
   about daily use.
 
 After any crash, turn the phone fully off for a minute before the next test.
+
+## 13. What limits reads and writes: the crossbar
+
+Section 5 left open why reads and writes gain so little from faster RAM. The crossbar CCORE sits between CPU, GPU and RAM, and the RAM driver gives it 532 MHz at 1552 MHz RAM and at every speed that we added. The CPU and the GPU read and
+write in step with it: 12 % less crossbar is 11 to 12 % less speed, 25.6 % more brings 13 to 24 %. Only copies need both, the crossbar and the RAM. 668 MHz crashes 3DMark, 632 MHz passes and is in Kernel Zero 3.0.0. How it works, who shares
+the clock, and all runs: [lab/bus/README.md](../lab/bus/README.md).
