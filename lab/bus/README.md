@@ -51,7 +51,21 @@ GPU 772 MHz, 8 rounds with the settings in turns, 0 wrong data. Changes against 
   test, only the proportions count.
 - The CPU may have run at the user's own clocks (2100 / 1500) instead of the test's 1600 / 1200 MHz.
 
-668 MHz has not been tested yet.
+### 668 MHz
+
+Same evening, RAM 1812 at 900 mV, GPU 772, 8 rounds in turns, 56 to 73 °C, **0 wrong data**:
+
+| | 532 | 668 (+25.6 %) | |
+|---|---|---|---|
+| GPU read, GB/s | 13.06 | 16.07 | +23.1 % |
+| GPU write, GB/s | 10.02 | 12.41 | +23.9 % |
+| GPU copy, GB/s | 7.67 | 8.32 | +8.1 % |
+| CPU read, GB/s | 11.19 | 12.69 | +13.4 % |
+| CPU write, GB/s | 10.63 | 12.63 | +18.8 % |
+| CPU copy, GB/s | 16.97 | 17.49 | +2.6 % |
+| CPU delay, ns | 214.8 | 208.5 | -3.8 % |
+
+About one minute in total, so this says nothing about stability yet. 3DMark, camera and sleep are open.
 
 ```sh
 make -C $KERNEL_OUT ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- M=$PWD modules
