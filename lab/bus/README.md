@@ -1,0 +1,37 @@
+# The crossbar between CPU, GPU and RAM
+
+All traffic to the RAM passes the block CCORE. Its clock, `aclk_ccore_532`, is set by the RAM driver, one entry for each RAM level
+(`aclk_ccore_532[]` at `0xffffffc001543c38`, used by `exynos7_devfreq_ccore_set_freq()`):
+
+| RAM, MHz | 1812 and 1552 | 1264 | 1026 | 836, 635 | 543 | 416 |
+|---|---|---|---|---|---|---|
+| Crossbar, MHz | 532 | 468 | 400 | 334 | 266 | 200 |
+| Source | CCI_PLL | MFC_PLL | BUS0_PLL / 4 | BUS1_PLL / 2 | CCI_PLL / 2 | BUS0_PLL / 8 |
+
+So the faster RAM never got a faster crossbar. The lab log of 25 December already shows the limit (GPU at 772 MHz):
+
+| RAM, MHz | Crossbar, MHz | GPU writes, GB/s | Bytes per crossbar clock |
+|---|---|---|---|
+| 1264 | 468 | 13.6 | 29.1 |
+| 1464 | 532 | 15.4 | 28.9 |
+| 1552 | 532 | 15.6 | 29.3 |
+| 1872 | 532 | 15.8 | 29.7 |
+
+A GPU at 600 instead of 772 MHz wrote just as fast. Reads (17.7 to 18.9 GB/s) hardly follow the RAM either, but they are above 32 bytes per clock, so
+the crossbar alone doesn't explain them yet **[?]**.
+
+**668 MHz (+25.6 %) needs no other PLL setting:** BUS1_PLL always runs at 668 MHz, and the kernel even contains a source entry for it (`0xffffffc001543f28`) that no
+level uses. Only the switch in front of CCORE moves, no clock of the camera, display or storage. Speeds in between would need another setting of CCI_PLL, which the
+INT levels 560, 550, 334 and 266 use too. The supply is probably VDD_MIF, because the RAM driver changes the crossbar and that voltage in a fixed order **[?]**. Samsung runs
+532 MHz at 800 mV already (RAM at 1464), at 1812 it is 900 mV.
+
+- `crossbar.c`: module with `/proc/crossbar`. Reads the clocks, and sets 400, 468, 532 or 668 MHz for the highest RAM level only. Refuses more than 532 below 875 mV.
+- `buslab.c`: GPU and CPU speed for each setting of RAM, crossbar and INT, in turns, with a check of the copied data.
+- `test_crossbar.py Image kallsyms.txt crossbar.ko`: the module with the kernel's own code in an emulator. `test_buslab.c`: the tool on a pretend phone.
+
+**Not run on a phone yet** (29 December).
+
+```sh
+make -C $KERNEL_OUT ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- M=$PWD modules
+$NDK/aarch64-linux-android24-clang -mcpu=cortex-a57 -O2 -s -o buslab buslab.c -lEGL -lGLESv3
+```

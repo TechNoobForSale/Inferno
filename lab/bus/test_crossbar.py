@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""Runs crossbar.ko with the kernel's own crossbar and RAM switching code in the emulator.
+
+usage: test_crossbar.py Image kallsyms.txt crossbar.ko      (needs unicorn, pyelftools)
+"""
+import os, sys
+from elftools.elf.elffile import ELFFile
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)) + '/../../kernel')
+import emu
+
+image, kallsyms, ko = sys.argv[1:4]
+k = emu.Kernel(image, kallsyms); u = k.u
+MOD, OUT, TOPC, CCORE = 0xffffffbffc000000, 0xffffffbffd000000, 0xffffff80f8100000, 0xffffff80f8110000
+u.mem_map(MOD, 0x10000); u.mem_map(OUT, 0x1000); u.mem_map(TOPC, 0x4000); u.mem_map(CCORE, 0x4000)
+for a in range(emu.STACK, emu.STACK + 0x10000, 0x4000): u.mem_write(a + 8, b'\xff' * 8)          # thread_info.addr_limit
+
+# ---- load the module ------------------------------------------------------
+elf = ELFFile(open(ko, 'rb')); secs = list(elf.iter_sections()); at, stubs, p = {}, {}, MOD
+for i, s in enumerate(secs):
+    if s['sh_flags'] & 2 and s['sh_size']:
+        at[i] = p; u.mem_write(p, s.data() if s['sh_type'] != 'SHT_NOBITS' else bytes(s['sh_size'])); p = p + s['sh_size'] + 0xfff & ~0xfff
+symtab = elf.get_section_by_name('.symtab'); local = {y.name: at[y['st_shndx']] + y['st_value'] for y in symtab.iter_symbols() if y['st_shndx'] in at}
+def value(i):
+    y = symtab.get_symbol(i)
+    if y['st_shndx'] != 'SHN_UNDEF': return at[y['st_shndx']] + y['st_value']
+    return stubs.setdefault(y.name, OUT + 16 * len(stubs))
+for s in secs:
+    if s['sh_type'] != 'SHT_RELA' or s['sh_info'] not in at: continue
+    for r in s.iter_relocations():
+        P, V, t = at[s['sh_info']] + r['r_offset'], value(r['r_info_sym']) + r['r_addend'], r['r_info_type']
+        if t == 257: k.w64(P, V); continue
+        ins = k.r32(P)
+        if t in (282, 283): d = V - P >> 2; assert -(1 << 25) <= d < 1 << 25; k.w32(P, ins & 0xfc000000 | d & 0x3ffffff)
+        elif t == 275: d = (V >> 12) - (P >> 12); k.w32(P, ins & 0x9f00001f | (d & 3) << 29 | (d >> 2 & 0x7ffff) << 5)
+        elif t in (277, 278, 284, 285, 286): k.w32(P, ins & ~(0xfff << 10) | (V & 0xfff) >> {277: 0, 278: 0, 284: 1, 285: 2, 286: 3}[t] << 10)
+        else: raise SystemExit('relocation %d' % t)
+
+# ---- the clock registers as Samsung's tables want them --------------------
+ON = 1 << 31 | 1 << 29
+def pll(off, m, p, s=0): k.w32(TOPC + off, ON | m << 16 | p << 8 | s)
+pll(0x110, 200, 3); pll(0x120, 167, 6); pll(0x100, 133, 6); pll(0x130, 234, 6, 1)               # 1600, 668, 532, 468
+TOP = k.r64(0xffffffc001543808); assert TOP > 1552000
+def ram(khz): pll(0x150, khz // 4000, 3) if khz % 8000 == 0 or khz == TOP else pll(0x150, khz // 1000, 6, 1)
+k.w32(TOPC + 0x200, 0x1111 | 2 << 16); k.w32(TOPC + 0x208, 0); k.w32(TOPC + 0x600, 0); k.w32(CCORE + 0x600, 1)
+SRC = {7: 0, 8: 1, 9: 2, 10: 3, 11: 4, 12: 5, 13: 6, 14: 7, 15: 8, 16: 9, 17: 10, 18: 11}        # clock number in the driver -> mux value
+HZ = {0: 400, 1: 668, 2: 532, 3: 468}
+def source(sel): return HZ[sel & 3] * 1000000 >> (sel >> 2)
+def crossbar(): return source(k.r32(TOPC + 0x208) & 15) // ((k.r32(TOPC + 0x600) & 15) + 1) / 1e6
+
+# ---- the kernel's clock functions, on these registers ---------------------
+CLK = 0xffffffc001543280; fast = []                                  # every crossbar clock on the way
+for i in range(29): k.w64(CLK + 16 * i + 8, 0xc10c0000 + i)
+def num(c): assert 0 <= c - 0xc10c0000 < 29, hex(c); return c - 0xc10c0000
+def parent(c, p, *_):
+    if num(c) == 22: k.w32(TOPC + 0x208, k.r32(TOPC + 0x208) & ~15 | SRC[num(p)]); fast.append(crossbar())
+    return 0
+def rate(c, hz, *_):
+    c = num(c)
+    if c == 23:
+        src = source(k.r32(TOPC + 0x208) & 15); div = -(-src // hz); assert 1 <= div <= 16
+        k.w32(TOPC + 0x600, k.r32(TOPC + 0x600) & ~15 | div - 1); fast.append(crossbar())
+    else: assert c == 20, c
+    return 0
+k.hook('clk_set_parent', parent); k.hook('clk_set_rate', rate); k.hook('clk_get_rate', lambda *_: 0)
+
+DATA, OPP, ROWS = k.alloc(0x200), 0xffffffc001543800, 0xffffffc001543c38
+k.w64(0xffffffc001a36648, DATA); k.w64(DATA + 0x148, k.sym['exynos7_devfreq_mif_set_freq']); k.w64(DATA + 0x10, 0xdd)
+LV = [k.r64(OPP + 24 * i + 8) for i in range(13)]
+rows = lambda: bytes(u.mem_read(ROWS, 32 * 13)); stock = rows()
+volt = {'uv': 900000}
+
+text, said, proc, seen = [], [], {}, []
+def cstr(a): return bytes(u.mem_read(a, 256)).split(b'\0')[0].decode()
+def seq_printf(m, f, *a):
+    import re
+    f, out, i = cstr(f), '', 0
+    if f.count('%') > 5:                                              # more arguments than registers: the rest is on the stack
+        sp = u.reg_read(emu.UC_ARM64_REG_SP); a = list(a) + [k.r64(sp + 8 * j) for j in range(8)]
+    for part in re.split(r'(%\d*(?:llu|lu|u|d|s|08x))', f):
+        if part.startswith('%'):
+            x = a[i]; i += 1
+            part = cstr(x) if part == '%s' else ('%08x' if 'x' in part else '%d') % (x & 0xffffffff)
+        out += part
+    text.append(out); return 0
+def remap(pa, size, *_): seen.append('map'); assert size == 0x1000; return {0x10570000: TOPC, 0x105b0000: CCORE}[pa]
+def proc_make(name, mode, par, ops, data): assert cstr(name) == 'crossbar' and mode & 0o777 == 0o600; proc['ops'] = ops; return 1
+def copy(to, src, n): u.mem_write(to, bytes(u.mem_read(src, n))); return 0
+def sscanf(s, f, a):
+    v = cstr(s).split(); 
+    if not v or not v[0].isdigit(): return 0
+    k.w32(a, int(v[0])); return 1
+for name, f in dict(printk=lambda *a: said.append(cstr(a[0])) or 0, kallsyms_lookup_name=lambda n, *_: k.sym.get(cstr(n), 0), seq_printf=seq_printf, __ioremap=remap,
+                    __iounmap=lambda *_: seen.append('unmap') or 0, proc_create_data=lambda *a: proc_make(*a[:5]), remove_proc_entry=lambda *_: proc.clear() or 0,
+                    __copy_from_user=lambda *a: copy(*a[:3]), sscanf=lambda *a: sscanf(*a[:3]), regulator_get_voltage=lambda r, *_: volt['uv'],
+                    memset=lambda a, c, n, *_: u.mem_write(a, bytes([c & 255]) * n) or a).items():
+    if name in stubs: k.hook(stubs[name], f)
+k.hook(stubs['mutex_lock'], k.hooks[k.sym['mutex_lock']]); k.hook(stubs['mutex_unlock'], k.hooks[k.sym['mutex_unlock']])
+
+def write(s):
+    a = k.alloc(64); u.mem_write(a, s.encode() + b'\0'); r = k.call(local['store'], 0, a, len(s), 0); return r - (1 << 64) if r >> 63 else r
+def read(): text.clear(); assert k.call(local['show'], 0, 0) == 0; return ''.join(text)
+cur = 1
+def go(new):
+    """the crossbar part of exynos7_devfreq_mif_set_freq(), in Samsung's order: slower first, faster last"""
+    global cur
+    safe = 4 if cur <= 4 and new <= 4 else 7; f = 'exynos7_devfreq_ccore_set_freq.isra.4'; steps = []
+    def ccore(a, b): k.call(f, a, b); steps.append(crossbar())
+    if safe >= cur and safe >= new and not cur <= 4: ccore(cur, safe)
+    elif safe >= cur and safe >= new: ccore(cur, safe)
+    elif cur <= new: ccore(cur, new)
+    if safe >= cur and safe >= new: ccore(safe, new)
+    elif cur > new: ccore(cur, new)
+    cur = new; k.w64(DATA + 0x120, LV[new]); ram(LV[new]); return steps
+WANT = [532, 532, 468, 400, 334, 334, 266, 200, 167, 167, 133, 100, 100]
+def visit(top):
+    for a in range(13):
+        for b in range(13):
+            if a == b: continue
+            go(a); fast.clear(); go(b)
+            assert crossbar() == (top if b == 0 else WANT[b]), (a, b, crossbar())
+            assert max(fast) <= max(top if a == 0 or b == 0 else 0, WANT[a], WANT[b], WANT[4]), (a, b, fast)
+visit(532)
+print('stock: %d level changes give %s MHz' % (13 * 12, ' '.join(map(str, WANT))))
+
+go(0); fast.clear()
+assert k.call(local['start']) == 0 and rows() == stock and not fast
+print('loading changes nothing'); print(read(), end='')
+for mhz in (668, 532, 468, 400, 668):
+    assert write('%d\n' % mhz) == 4 and crossbar() == mhz and k.r64(ROWS + 8) == mhz * 10**6 and rows()[32:] == stock[32:], (mhz, crossbar())
+    visit(mhz); go(0); assert crossbar() == mhz
+    print('%d: only the highest level changes, all 156 level changes right' % mhz)
+print(read(), end='')
+go(1); assert write('532\n') == 4 and rows() == stock and crossbar() == 532; fast.clear()
+assert write('668\n') == 4 and not fast and crossbar() == 532; go(0); assert crossbar() == 668
+print('while the RAM is slower it waits for the highest level')
+keep = rows()
+for bad in ('700\n', '0\n', 'x\n', '\n', '66800000000000000000\n'): assert write(bad) < 0 and rows() == keep and crossbar() == 668, bad
+write('532\n'); volt['uv'] = 837500; assert write('668\n') == -1 and rows() == stock and crossbar() == 532; volt['uv'] = 900000
+k.w32(TOPC + 0x120, 167 << 16 | 6 << 8); assert write('668\n') == -5 and rows() == stock and crossbar() == 532
+pll(0x120, 200, 6); assert write('668\n') == -5 and rows() == stock and crossbar() == 532; pll(0x120, 167, 6)
+k.w32(TOPC + 0x200, 0x1111 | 1 << 16); assert write('400\n') == -5 and rows() == stock; k.w32(TOPC + 0x200, 0x1111 | 2 << 16)
+print('nonsense, too little voltage and a source that is off or at another speed are refused')
+write('668\n'); assert crossbar() == 668; k.call(local['stop']); assert rows() == stock and crossbar() == 532 and not proc and seen == ['map', 'map', 'unmap', 'unmap']
+visit(532); print('rmmod brings Samsung\'s table and clock back')
+for a, v in ((ROWS + 8, 533000000), (ROWS + 32 * 4 + 8, 1), (0xffffffc001543f38, 21), (OPP + 8, 1464000)):
+    old = k.r64(a); k.w64(a, v); assert k.call(local['start']) >> 31 & 1 and not proc and 'another kernel' in said[-1]; k.w64(a, old)
+print('another kernel is refused\nALL PASSED')
