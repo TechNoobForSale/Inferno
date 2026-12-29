@@ -99,7 +99,8 @@ crossbar's clock but maybe on the GPU's or CPU's own voltage. `buslab` holds GPU
 INT at 400 has only 725 mV on this chip and 806 mV at 560 (Samsung's table, group 8), so holding INT at 400 did not rule out VDD_INT as the crossbar's supply. The run with
 INT at 560 did: it froze as well (the voltage itself was not read back).
 
-**The owner's choice: 600 MHz for the kernel.** GPU score unchanged, CPU score a little up.
+The owner's first choice was 600 MHz for the kernel (GPU score unchanged, CPU score a little up). **After the clean run at 632 MHz it became 632** ([below](#on-the-phone-29-december)).
+648 MHz was not tried ("flying too close to the sun"), so the edge is somewhere between 632 and 668.
 
 ## Who else needs BUS1_PLL
 
@@ -132,6 +133,7 @@ switched off most of the time. Who uses it, by Samsung's tables, by a walk throu
 | scaler (MSCL) | INT 550 |
 | camera and ISP blocks | some levels |
 | the crossbar itself | RAM 1264 |
+| video decoder's own clocks (`sclk_mfc_pll_b`, `dout_sclk_mfc_pll`) | seen once at 632, 0.0 % |
 | 72 switches could choose it | nobody else does |
 
 - **Nobody ever gets another speed than 468 MHz.** The kernel has to switch the PLL on for its first user (`clk_enable()`). At that point the crossbar goes back to 532 and the PLL to 468 MHz, and only then
@@ -145,8 +147,9 @@ switched off most of the time. Who uses it, by Samsung's tables, by a walk throu
 | Time | Crossbar | Slingshot | At that speed while the RAM was at 1812 MHz | Interrupted by |
 |---|---|---|---|---|
 | 20:17 | 600 (first version, up to 50 ms until it comes back) | **passed** | 93.7 % of 258 s | storage 2.2 % of all 403 s, the crossbar itself at RAM 1264 0.7 % |
+| 20:37 | **632** (`crossbar.c` as it is here) | **passed** | **97.8 %** of 253 s | storage 2.1 % of all 283 s, the crossbar itself at RAM 1264 0.5 % |
 
-INT was free this time and stayed at 100 MHz (700 mV) for 87 % of the run. So INT's speed and voltage don't matter for the crossbar. The first module of the evening refused to start, because it only
+INT was free both times and stayed at 100 MHz (700 mV) for 87 % of the run. So INT's speed and voltage don't matter for the crossbar. The first module of the evening refused to start, because it only
 accepted Samsung's 234 / 6 / 2.
 
 Three traps, all found in the emulator:

@@ -11,7 +11,7 @@ into Inferno. There are two ways to build it:
 |---|---|
 | `bake.py` | The patch. Compares every place with what must be there before it changes, and refuses any other kernel |
 | `cave.S` | The new code: delays, automatic voltage, sleep, unsupported RAM |
-| `bake_crossbar.py`, `cave_crossbar.S` | Crossbar at 600 instead of 532 MHz (`--mhz` 600 to 656) while the RAM is at the new speed, see [lab/bus](../lab/bus/README.md#600-mhz-from-mfc_pll). Last step, after `heat/`. Not run on a phone yet, the module `lab/bus/crossbar.c` does the same and passed 3DMark |
+| `bake_crossbar.py`, `cave_crossbar.S` | Crossbar at 600 instead of 532 MHz (`--mhz` 600 to 656) while the RAM is at the new speed, see [lab/bus](../lab/bus/README.md#600-mhz-from-mfc_pll). Last step, after `heat/`. Not run on a phone yet, the module `lab/bus/crossbar.c` does the same and passed 3DMark at 600 and 632 MHz |
 | `clktree.py`, `world.py`, `phones.py` | The kernel's complete clock tree in the emulator, registered by its own code, Samsung's INT, RAM and power domain code on top, and the tests for the crossbar |
 | `emu_crossbar.py` | Runs the crossbar kernel next to the one it was made from and compares all clocks |
 | `emu_bake.py`, `emu_limits.py` | Run the patched kernel's own RAM code in an emulator: all level changes, limits, heat, sleep, start |
@@ -38,13 +38,17 @@ python3 kernel/heat/emu_heat.py Image.full dt.heat kallsyms.txt           # thro
 python3 kernel/test_zip.py out.zip Insomniac-Kernel-Zero-G928F-GPU772.img # installer
 ```
 
-**3.0.0** (in work) is `Image.full` plus the crossbar:
+**3.0.0** (29 December) is `Image.full` plus the crossbar at 632 MHz:
 
 ```sh
-python3 kernel/mif/bake_crossbar.py --mhz 600 --name NAME Image.full Image.30 kallsyms.txt $LLVM      # the name can have 31 characters at most
-python3 kernel/mif/emu_crossbar.py Image.full Image.30 kallsyms.txt 200 1 600                          # all clocks, next to Image.full (steps, seed, MHz)
-python3 kernel/mif/emu_bake.py --mhz 600 Image.30 kallsyms.txt inferno_mif.ko                          # RAM, then emu_gpu.py, emu_heat.py, pack.sh and test_zip.py as above
+python3 kernel/mif/bake_crossbar.py --mhz 632 --name "3.10.61-Insomniac Kernel Zero 3" Image.full Image.zero3 kallsyms.txt $LLVM      # the name can have 31 characters at most
+kernel/mif/pack.sh --dt dt.heat --autostart 1812 --no-ssrm --off-file Insomniac-Kernel-Zero-G928F-Nougat.zip Image.zero3 "Insomniac Kernel Zero 3 for SM-G928F by TechNoob (based on SmokkieKERNEL v2)" Insomniac-Kernel-Zero-3-G928F.zip
+python3 kernel/mif/emu_crossbar.py Image.full Image.zero3 kallsyms.txt 200 1 632                          # all clocks, next to Image.full (steps, seed, MHz)
+python3 kernel/mif/emu_bake.py --mhz 632 Image.zero3 kallsyms.txt inferno_mif.ko                          # RAM, then emu_gpu.py, emu_heat.py and test_zip.py as above
 ```
+
+`Image.zero3` a957cc9a…3dc9, zip 09101aa4…fa38. `--off-file` is new: in 2.0.0 nothing could stop the start script in its 30 seconds, because it overwrites a lower limit and `stop inferno_ram` would even
+start the overclock at once. Now it waits as long as `/data/local/tmp/zero_stock` exists, and `adb shell touch` can make that file without root.
 
 An earlier 2.1 test (668 MHz, commit 33ed281) was never handed out, because 668 MHz froze in 3DMark.
 
