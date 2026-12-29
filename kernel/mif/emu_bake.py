@@ -23,44 +23,92 @@ w64(PROFILE + 0x10, sym['exynos7_devfreq_mif_target']); w64(GOV + 0x20, stub('go
 HEAT = 0xffffffc001542758; w64(HEAT + 0xa0, 0); w32(HEAT + 0x98, 500)
 want = {'gov': TOP}; off_opps = set(); cl = []; bts = []; order = []
 
-# ---- the crossbar: Samsung's own switching code on a model of its PLLs. bake_crossbar.py makes 668 MHz of level 0 ----
-XB = [r64(0xffffffc001543c38 + 32 * i + 8) // 1000000 for i in range(13)]; assert XB[0] in (532, 668) and XB[1:6] == [532, 468, 400, 334, 334]
-IN = {7: (0, 1), 8: (1, 1), 9: (2, 1), 10: (3, 1), 11: (0, 2), 12: (1, 2), 13: (2, 2), 14: (3, 2), 15: (0, 4), 16: (1, 4), 17: (2, 4), 18: (3, 4)}
-CON, xb = 0x10570120, dict(pll=2, by=1, div=1, refs=[1, 0, 1, 0], lock=0, dead=False, waits=0, fell=0)
+# ---- the crossbar: Samsung's own switching code on its real registers. bake_crossbar.py makes 600 MHz of level 0 ----
+XB = [r64(0xffffffc001543c38 + 32 * i + 8) // 1000000 for i in range(13)]; assert XB[:6] == [532, 532, 468, 400, 334, 334]
+NEW = r32(0xffffffc00084472c) != 0xeb0002ff                              # the patch is in
+IN = {7: 0, 8: 1, 9: 2, 10: 3, 11: 4, 12: 5, 13: 6, 14: 7, 15: 8, 16: 9, 17: 10, 18: 11}         # the driver's clock number -> source in the register
+T0 = 0x10570000; CON, SELS, SEL, STAT, BUS1 = T0 + 0x120, T0 + 0x200, T0 + 0x208, T0 + 0x400, CLK + 0x800
+ON, LOCKED = 1 << 31, 1 << 29
+regs[SELS], regs[SEL], regs[CON] = 0x101 | 2 << 16, 0x11002, 167 << 16 | 6 << 8      # as on the phone: BUS1_PLL and MFC_PLL off
+xb = dict(div=1, refs=[1, None, 1, 0], lock=0, dead=False, waits=0, locks=0, spins=0, guests=0, ready=0, returned=0, join=0)
+# struct clk and struct samsung_composite_pll of BUS1_PLL, so that Samsung's own functions switch it
+HW = HEAP + 0xe500; OPS = HEAP + 0xe600
+w64(BUS1, HEAP + 0xe700); u.mem_write(HEAP + 0xe700, b'bus1_pll\0'); w64(BUS1 + 8, OPS); w64(BUS1 + 0x10, HW); w64(BUS1 + 0x18, 0); w32(BUS1 + 0x50, 0); w32(BUS1 + 0x54, 1)
+w64(OPS + 0x20, sym['samsung_composite_pll_enable']); w64(OPS + 0x28, sym['samsung_composite_pll_disable'])
+VT = 0xffffff80f8100000
+w64(HW + 0x38, VT + 0x120); w32(HW + 0x40, 31); w64(HW + 0x48, VT + 0x200); w32(HW + 0x50, 4); w64(HW + 0x58, VT + 0x400); w32(HW + 0x60, 4); w32(HW + 0x74, 0)
+def m(): return regs[CON] >> 16 & 1023
+def count(): return r32(BUS1 + 0x50)
+def crossbar():
+    sel = regs[SEL] & 15; assert sel < 12
+    if sel & 3 == 1: assert regs[CON] >> 31 and regs[CON] >> 29 & 1 | xb['guests'] | (sel != 1) and regs[SELS] >> 4 & 1, 'the crossbar has no steady clock'
+    return [400, m() * 4, 532, 468][sel & 3] / (1 << (sel >> 2)) / xb['div']
+def rise(): xb['lock'] = 0 if S.get('instant') else random.randrange(1, 8)
+def bus1_on():                                                           # what clk_enable() does with it, in the model
+    if count() == 0:
+        assert m() == 167, 'somebody gets BUS1_PLL at %d MHz' % (4 * m()); regs[CON] |= ON; regs[SELS] |= 16; rise()
+    w32(BUS1 + 0x50, count() + 1)
+def bus1_off():
+    assert count() > 0; w32(BUS1 + 0x50, count() - 1)
+    if count() == 0: assert m() == 167; regs[SELS] &= ~16; regs[CON] &= ~(ON | LOCKED)
 def pll(i, by):
-    xb['refs'][i] += by; assert xb['refs'][i] >= 0
-    if i == 1:
-        if not xb['refs'][1]: regs[CON] = 167 << 16 | 6 << 8; xb['lock'] = 0
-        elif not regs.get(CON, 0) >> 31: regs[CON] = 1 << 31 | 167 << 16 | 6 << 8; xb['lock'] = random.randrange(8)
-def locked():
-    if xb['dead'] or not regs[CON] >> 31: return False
-    if xb['lock'] == 0: regs[CON] |= 1 << 29
-    return regs[CON] >> 29 & 1
-def crossbar(): return [400, 668, 532, 468][xb['pll']] / xb['by'] / xb['div']
+    if i == 1: bus1_on() if by > 0 else bus1_off()
+    else: xb['refs'][i] += by; assert xb['refs'][i] >= 0
+old_r, old_w = mmio_r, mmio_w
+def mmio_r(uc, off, size, ud):
+    if off == STAT: return sum((regs[SELS] >> 4 * i & 1) << 4 * i for i in range(4))
+    return old_r(uc, off, size, ud)
+def mmio_w(uc, off, size, v, ud):
+    if off in (CON, SELS, SEL): assert xb['locks'] == 1 and size == 4, 'without clk_enable_lock()'
+    if off == CON:
+        was = regs[CON]
+        if v & 0x3ff0000 != was & 0x3ff0000: assert not was >> 31 and regs[SEL] & 3 != 1 and count() == 0, 'BUS1_PLL changes while it runs'
+        if v >> 31 and not was >> 31: rise()
+        assert v & 0x3f07 == 6 << 8; v = v & ~LOCKED | (was & LOCKED if v >> 31 and was >> 31 else 0)
+    if off == SELS and not v & 16: assert regs[SEL] & 3 != 1, 'the crossbar loses its clock'
+    if off == SEL:
+        assert xb['spins'] == 1 and v >> 4 == regs[SEL] >> 4, 'other switches, or without their lock'
+        regs[SEL] = v
+        if v & 15 == 1: assert m() == 150 and regs[CON] >> 29 & 1 and count() == 0
+        else: assert v & 15 == 2 and xb['refs'][2] > 0; xb['returned'] += 1
+        fast(); return
+    old_w(uc, off, size, v, ud)
 def xb_call(n):
     """None: not about the crossbar"""
-    if n == '__udelay' and ga(0) == 10: xb['lock'] = max(0, xb['lock'] - 1); xb['waits'] += 1; locked(); return 0
-    if n in ('clk_enable', 'clk_disable') and ga(0) == CLK + 0x800:
-        pll(1, 1 if n == 'clk_enable' else -1); locked(); return 0
-    if n in ('clk_prepare', 'clk_unprepare') and ga(0) == CLK + 0x800: xb['ready'] = xb.get('ready', 0) + (1 if n == 'clk_prepare' else -1); return 0
+    if n in ('clk_enable_lock', 'clk_enable_unlock'): xb['locks'] += 1 if n[-6:] != 'unlock' else -1; assert xb['locks'] in (0, 1); return 77 if xb['locks'] else 0
+    if n == '_raw_spin_lock_irqsave' and ga(0) == 0xffffffc001a36030: xb['spins'] += 1; assert xb['spins'] == 1; return 55
+    if n == '_raw_spin_unlock_irqrestore' and ga(0) == 0xffffffc001a36030: xb['spins'] -= 1; assert xb['spins'] == 0 and ga(1) == 55; return 0
+    if n == '__udelay':
+        xb['waits'] += ga(0) == 10
+        if regs[CON] >> 31 and not xb['dead'] and ga(0) == 10:
+            xb['lock'] = max(0, xb['lock'] - 1)
+            if not xb['lock']: regs[CON] |= LOCKED
+        if xb['join'] and xb['locks'] == 0 and ga(0) == 10:              # another core takes the PLL just now, new_pll_enable() gives it back first
+            xb['join'] = 0; xb['guests'] += 1; assert m() == 150 and regs[SEL] & 15 == 2; regs[CON] = 167 << 16 | 6 << 8; bus1_on()
+        return 0
     if n == 'clk_set_parent' and ga(0) == CLK + 0x1600:
         new = IN[(ga(1) - CLK) // 0x100]; assert ga(1) - CLK & 0xff == 0
-        if new == (xb['pll'], xb['by']): return 0
-        pll(new[0], 1); old = xb['pll']
-        if new == (1, 1): assert locked(), 'the crossbar moved to a PLL that is not steady'
-        xb['pll'], xb['by'] = new; pll(old, -1); fast(); return 0
+        old = xb.get('parent', 2)                                        # Linux only writes the register when its own books say something else
+        if new == old: return 0
+        pll(new & 3, 1); xb['parent'] = new
+        assert regs[SEL] & 15 == old, 'Linux and the register disagree'; regs[SEL] = regs[SEL] & ~15 | new; pll(old & 3, -1); fast(); return 0
     if n == 'clk_set_rate' and ga(0) == CLK + 0x1700:
-        xb['div'] = 1; xb['div'] = -(-round(crossbar()) * 1000000 // ga(1)); fast(); return 0
+        xb['div'] = 1; hz = [400, 668, 532, 468][xb.get('parent', 2) & 3] * 1000000 >> (xb.get('parent', 2) >> 2); xb['div'] = -(-hz // ga(1)); fast(); return 0
     if n == 'clk_get_rate' and ga(0) >= CLK: return 0
 def fast():
-    if crossbar() > 532: assert S['mux'] == 'pll' and S['now'][0] * 1000 == TOP and S['uv'] >= 900000, 'too early for %g MHz' % crossbar()
+    if crossbar() > 532: assert NEW and crossbar() == 600 and S['mux'] == 'pll' and S['now'][0] * 1000 == TOP and S['uv'] >= 900000, 'too early for %g MHz' % crossbar()
+def guest(on):
+    """another block takes or leaves BUS1_PLL, through the kernel's own clk_enable() and clk_disable()"""
+    assert not xb['locks']; run(sym['clk_enable' if on else 'clk_disable'], BUS1); xb['guests'] += 1 if on else -1
+    assert not xb['locks'] and not xb['spins'] and (not on or m() == 167 and regs[CON] >> 31 and regs[SELS] >> 4 & 1)
 
 base_call = call
 def call(n):
     if n == 'exynos7_devfreq_ccore_set_freq.isra.4': S['ccore'] = ga(1); return None      # the real one
+    if n in ('clk_enable', 'clk_disable') and ga(0) == BUS1: return None                  # too, with the patch in it
     v = xb_call(n)
     if v is not None: return v
-    if crossbar() > 532:                                                 # the crossbar goes down before anything else does
+    if crossbar() > 532 and xb['locks'] == 0:                            # the crossbar goes down before anything else does
         assert n != 'clk_set_parent' and not (n == 'regulator_set_voltage' and ga(1) & 0xffffffff < 900000), n
     if n == 'governor': w64(ga(1), want['gov']); return 0
     if n == 'dev_get_drvdata': assert ga(0) == DEV; return DATA
@@ -83,7 +131,7 @@ def call(n):
     return base_call(n)
 for n in ('dev_get_drvdata', 'devfreq_recommended_opp', 'opp_get_freq', 'opp_get_voltage', 'opp_disable', 'exynos7420_cl_dvfs_stop',
           'exynos7420_cl_dvfs_start', 'exynos7_update_bts_param', 'pm_qos_update_request', 'rcu_read_lock', 'rcu_read_unlock',
-          '__rcu_read_lock', '__rcu_read_unlock', '__udelay', 'clk_get_rate', 'exynos_ss_freq', 'devfreq_update_status', 'dev_err', 'mod_delayed_work_on', 'queue_delayed_work_on', 'warn_slowpath_fmt'):
+          '__rcu_read_lock', '__rcu_read_unlock', '__udelay', 'clk_get_rate', 'exynos_ss_freq', 'clk_enable_lock', 'clk_enable_unlock', '_raw_spin_lock_irqsave', '_raw_spin_unlock_irqrestore',  'devfreq_update_status', 'dev_err', 'mod_delayed_work_on', 'queue_delayed_work_on', 'warn_slowpath_fmt'):
     if n in sym:
         if sym[n] not in hooks: u.hook_add(UC_HOOK_CODE, on_code, begin=sym[n], end=sym[n])
         hooks[sym[n]] = n
@@ -114,7 +162,11 @@ def check(lv):
     mhz, uv, rows = S['now']
     assert abs(mhz * 1000 - FREQ[lv]) <= 1000 and S['mux'] == 'pll' and uv >= UVS[lv], (lv, S['now'])
     assert UVS[lv] <= S['uv'] <= UVS[lv] + (200000 if S.get('asleep') else 56250 if lv > 1 else 0), (lv, S['uv'])     # Samsung leaves its bus PLL margin on at times
-    assert round(crossbar()) == (532 if lv == 0 and xb['dead'] else XB[lv]) and xb['refs'] == [1 + (xb['pll'] == 0)] + [int(xb['pll'] == i) for i in (1, 2, 3)] and not xb.get('ready'), (lv, xb)
+    six = NEW and lv == 0 and not xb['dead'] and not xb['guests']
+    assert round(crossbar()) == (600 if six else XB[lv]), (lv, crossbar(), xb)
+    src = xb.get('parent', 2) & 3; assert not xb['locks'] and not xb['spins'] and m() == (150 if six else 167)
+    assert [x for i, x in enumerate(xb['refs']) if i != 1] == [1 + (src == 0), int(src == 2), int(src == 3)] and count() == (src == 1) + xb['guests'], (lv, xb, count())
+    assert regs[CON] >> 31 == (six or count() > 0) and regs[SEL] >> 4 == 0x1100
     assert rows == [rows[0]] * 4 and offs() == (LANES if lv == 0 else [0] * 8), (lv, offs())
     return rows[0]
 
@@ -147,13 +199,27 @@ for _ in range(400):
 for mhz, uv, *_ in S['runs']: assert uv >= UVS[min(range(13), key=lambda i: abs(FREQ[i] / 1000 - mhz))]
 assert seen[1] == (0x23, 0x46588652, 0x4732BBE0, 0x404A0336, 0x4E03, 0x60E)      # Samsung's 1552 row, untouched
 if cur != 1: go(1)
-print('switching passed,', len(S['runs']), 'random switches, crossbar', XB[:5])
-if XB[0] == 668:
+print('switching passed,', len(S['runs']), 'random switches, crossbar', [600 if NEW else 532] + XB[1:5])
+if NEW:
     assert xb['waits'], 'it never had to wait'
     xb['dead'] = True
     for a in (1, 5, 9, 1): go(a); go(0); assert crossbar() == 532
-    go(1); xb['dead'] = False; go(0); assert crossbar() == 668; go(1)
+    go(1); xb['dead'] = False; go(0); assert crossbar() == 600; go(1)
     print('a source that never gets steady leaves the crossbar at 532 MHz')
+    # other blocks come and go at any time, also several, at any level
+    n = 0
+    for _ in range(3000):
+        what = random.random()
+        if what < .15 and xb['guests'] < 3: before, back = crossbar(), xb['returned']; guest(1); n += before == 600; assert crossbar() == (532 if cur == 0 else XB[cur]) and xb['returned'] == back + (before == 600)
+        elif what < .5 and xb['guests']: guest(0)
+        else: go(random.choice([x for x in (0, 0, 0, 1, 2, 3, 4, 5, 9) if x != cur]))
+        if cur == 0 and xb['guests']: assert crossbar() == 532 and m() == 167
+    assert n > 30, n
+    while xb['guests']: guest(0)
+    go(1) if cur != 1 else 0
+    for wait in range(40):                                               # exactly while the PLL is on its way to 600
+        xb['join'] = 1; go(0); assert not xb['join'] and xb['guests'] == 1 and crossbar() == 532 and m() == 167; go(1); guest(0)
+    print('%d times another block took the PLL away from 600 MHz, always at 668, and 40 times while it was changing' % n)
 
 # ---- the driver's own entry: limits, automatic voltage control ------------
 def update():
@@ -169,6 +235,11 @@ assert ask(TOP) == TOP and cl == [('stop', 0)] and not S['cl']
 assert ask(1464000) == 1552000                                           # an old limit or request for 1464
 assert ask(2 ** 32 - 1) == TOP
 assert bts and max(bts) <= 12
+if NEW:                                                                  # the regular check at the same speed takes 600 MHz again
+    ask(TOP); assert crossbar() == 600; update(); assert crossbar() == 600
+    guest(1); assert crossbar() == 532; update(); assert crossbar() == 532; w = xb['waits']; update(); assert xb['waits'] == w
+    guest(0); assert crossbar() == 532; update(); assert crossbar() == 600; guest(1); assert ask(1264000) == 1264000; guest(0); ask(TOP); assert crossbar() == 600
+    print('the crossbar gets 600 MHz back with the next check')
 # somebody caps it at 1552 (devfreq max_freq), then lifts it
 w64(DF + 0x368, 1552000); assert update() == 1552000; w64(DF + 0x368, TOP); assert update() == TOP
 
