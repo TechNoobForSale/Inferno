@@ -1,1 +1,1 @@
-obj-m := crossbar.o
+obj-m := crossbar.o crosswatch.o
