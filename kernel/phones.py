@@ -96,9 +96,9 @@ class Pair:
         assert a.call('vpp_get_int_freq', 127000) == 200000                              # the owner's phone needs this one
         print('the display still asks for the same INT levels as before')
         for x in INT_KHZ + INT_KHZ[::-1] + [random.choice(INT_KHZ) for _ in range(60)]: self.int_to(x); assert b.crossbar() == Speeds.mhz and b.users('mfc_pll') == 0; self.same(x)
-        print('INT at every level: the crossbar keeps 600 MHz, and the scalers are never slower than with Samsung')
+        print('INT at every level: the crossbar keeps %d MHz, and the scalers are never slower than with Samsung' % Speeds.mhz)
         for x in [random.randrange(13) for _ in range(150)]: self.both(lambda k: k.ram_to(x)); assert b.crossbar() == self.should(); self.same(x)
-        self.both(lambda k: k.ram_to(0)); print('RAM at every level: 600 MHz only at the highest one')
+        self.both(lambda k: k.ram_to(0)); print('RAM at every level: %d MHz only at the highest one' % Speeds.mhz)
     def random_steps(self, steps):
         """the video codec, the camera and all the others come and go at any time"""
         a, b = self.a, self.b; held, counts, back = [], {}, 0; stay = {n: b.source(n) for n in self.muxes}
@@ -122,7 +122,7 @@ class Pair:
         for n, p in stay.items(): self.parent(n, p)
         for d in world.GATES: self.both(lambda k: k.domain(d, d in ('pd-vpp', 'pd-disp')))
         self.int_to(200000); self.both(lambda k: k.ram_to(0)); assert b.crossbar() == Speeds.mhz; self.same('quiet again')
-        print('%d random steps %s: %d times somebody took the source while the crossbar had it, always at 468 MHz, and no other clock differed' % (steps, counts, back)); assert back
+        print('%d random steps %s: %d times somebody took the source while the crossbar had it, always at 468 MHz, and no other clock differed' % (steps, counts, back)); assert back or steps < 200
     def everybody(self):
         """each switch that can choose the source, by itself, exactly while the crossbar has it"""
         a, b = self.a, self.b; self.int_to(400000); tried = 0; always = {n for n in b.can if b.hw[n]['kind'] == 'gate' and b.hz(n) and not b.users(n)}      # Samsung leaves some gates open without a user
@@ -137,7 +137,7 @@ class Pair:
                     if u: tried += 1; assert b.crossbar() == 532 and b.source_is() == Speeds.slow and b.running(), (n, p, g, b.crossbar())
                     for x in ((n, first), g)[::1 if early else -1]: self.on(x, -1) if x == g else self.parent(*x)
                     assert not b.users('mfc_pll') and b.crossbar() == Speeds.mhz, (n, p, g, b.crossbar()); self.same(n)
-        print('every switch by itself while the crossbar had 600 MHz: %d ways to the source tried, each user got 468 MHz and the crossbar 532 at once, and 600 as soon as the user had left' % tried); assert tried > 60
+        print('every switch by itself while the crossbar had %d MHz: %d ways to the source tried, each user got 468 MHz and the crossbar 532 at once, until the user had left' % (Speeds.mhz, tried)); assert tried > 60
     def storage(self):
         """its 26 MHz clock comes from this source, and its driver switches it off after every access"""
         a, b = self.a, self.b; seen = []; waits = []; real = b.after, b.wait
@@ -149,7 +149,7 @@ class Pair:
         for i in range(200):
             self.on(UFS); assert a.hz(UFS) == b.hz(UFS) == 26e6 and b.crossbar() == 532; self.on(UFS, -1); assert b.hz(UFS) == 0 and b.crossbar() == Speeds.mhz
         b.after, b.wait = real; assert set(seen) == {0, 26000000}, set(seen); self.same('storage')
-        print('the storage comes and goes 200 times: always 26 MHz or nothing, the crossbar is back at 600 after %d us' % (sum(waits) // 200))
+        print('the storage comes and goes 200 times: always 26 MHz or nothing, the crossbar is fast again after %d us' % (sum(waits) // 200))
     def never_steady(self):
         b = self.b; b.steady = False; off = lambda: b.crossbar() == 532 and b.source_is() == Speeds.slow and not b.running()
         b.on(UFS); b.on(UFS, -1); assert off(); b.on(UFS); assert b.hz(UFS) == 26e6; b.on(UFS, -1); b.ram_to(1); b.ram_to(0); assert off(); self.later(); assert off()

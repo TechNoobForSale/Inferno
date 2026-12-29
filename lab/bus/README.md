@@ -27,7 +27,8 @@ INT levels 560, 550, 334 and 266 use too. The supply is probably VDD_MIF, becaus
 532 MHz at 800 mV already (RAM at 1464), at 1812 it is 900 mV.
 
 - `crossbar.c`: module with `/proc/crossbar`. 600 MHz from MFC_PLL while the RAM is at its highest level and nobody else uses that PLL, see
-  [below](#600-mhz-from-mfc_pll). `cat` shows for how much of the time 600 MHz really held and who else used the PLL. Never run on a phone yet.
+  [below](#600-mhz-from-mfc_pll). For tests it also takes 608 to 656 MHz, 8 MHz apart. `cat` shows for how much of the time that speed really held and who else used the PLL. On a kernel
+  that does it by itself it changes nothing and only measures.
   The module that made the measurements on this page is the one of commit 7cbdabe: it took 400, 468, 532 or 668 MHz (or 536 to 664 from a slower BUS1_PLL) and
   up to 937.5 mV on `vdd_mif`. For tests only, because it slowed the display and the storage down.
 - `crosswatch.c`: read-only module with `/proc/crosswatch`. Looks every 2 ms who uses BUS1_PLL besides the crossbar and what the crossbar runs at (`echo 1`, play, `echo 0`, `cat`).
@@ -119,11 +120,13 @@ as Samsung made it, and the kernel patch of commit 7cbdabe (never on a phone) is
 
 ## 600 MHz from MFC_PLL
 
-The fourth source of the crossbar is MFC_PLL, 468 MHz (24 MHz x 234 / 6 / 2), made for the video decoder. It is the same kind of PLL as BUS1_PLL and CCI_PLL (`pll_1452x`), so 600 MHz has the
-setting that already worked there: 24 x 150 / 6 / 1. It is switched off most of the time. Who uses it, by Samsung's tables and by a walk through all 972 clocks:
+The fourth source of the crossbar is MFC_PLL, 468 MHz, made for the video decoder. It is the same kind of PLL as BUS1_PLL and CCI_PLL (`pll_1452x`). The owner's bootloader sets it to
+24 MHz x 117 / 3 / 2 (Samsung's source says 234 / 6 / 2, the same speed). With P = 3 it can go up in steps of 8 MHz: 600 MHz is 24 x 75 / 3, the setting that Samsung uses for the GPU's PLL. It is
+switched off most of the time. Who uses it, by Samsung's tables, by a walk through all 972 clocks, and by the phone:
 
 | | when |
 |---|---|
+| **storage: `sclk_phy_fsys1_26m`** | 26 MHz (468 / 18) for the UFS link, about 3 % of the time, a few times per second. Set by the bootloader, so again in none of Samsung's tables |
 | display's scalers (VPP) | INT 266, 200, 100 (234, 156, 117 MHz) |
 | video codec | INT 560 |
 | scaler (MSCL) | INT 550 |
@@ -131,11 +134,20 @@ setting that already worked there: 24 x 150 / 6 / 1. It is switched off most of 
 | the crossbar itself | RAM 1264 |
 | 72 switches could choose it | nobody else does |
 
-- **Nobody ever gets 600 MHz.** The kernel has to switch the PLL on for its first user. At that point the crossbar goes back to 532 and the PLL to 468 MHz, and only then that user gets it. As soon as the
-  PLL is free again, the crossbar takes it back (every 50 ms, or when the RAM reaches its highest level).
+- **Nobody ever gets another speed than 468 MHz.** The kernel has to switch the PLL on for its first user (`clk_enable()`). At that point the crossbar goes back to 532 and the PLL to 468 MHz, and only then
+  that user gets it. When the last user leaves (`clk_disable()`), the crossbar takes the PLL again, about 30 µs later. All of it happens under the clock code's own lock, so nobody can come in between.
 - **The display's scalers move away from it.** At INT 266, 200 and 100 they get CCI_PLL with the same divider: 266, 177 and 133 MHz, 14 % more than Samsung's 234, 156 and 117. Samsung allows
-  266 MHz with the voltage of INT 334, so INT 266, 200 and 100 get the voltage of the next higher level (on this phone 687.5, 650 and 650 mV, before 650 for all three).
+  266 MHz with the voltage of INT 334, so INT 266, 200 and 100 get the voltage of the next higher level, for the kernel in all 14 tables and 16 chip grades (at most 50 mV more).
 - In the kernel's own books the crossbar stays at 532 MHz from CCI_PLL, so Samsung's RAM driver needs no change.
+
+### On the phone, 29 December
+
+| Time | Crossbar | Slingshot | At that speed while the RAM was at 1812 MHz | Interrupted by |
+|---|---|---|---|---|
+| 20:17 | 600 (first version, up to 50 ms until it comes back) | **passed** | 93.7 % of 258 s | storage 2.2 % of all 403 s, the crossbar itself at RAM 1264 0.7 % |
+
+INT was free this time and stayed at 100 MHz (700 mV) for 87 % of the run. So INT's speed and voltage don't matter for the crossbar. The first module of the evening refused to start, because it only
+accepted Samsung's 234 / 6 / 2.
 
 Three traps, all found in the emulator:
 
@@ -145,11 +157,10 @@ Three traps, all found in the emulator:
   missed that and would never have given the PLL back.
 - Power domains switch their clocks on before they have power, so the PLL's first user really is `clk_enable()`, never the hardware by itself.
 
-`test_crossbar.py` runs all of this in the emulator: the kernel registers its own 972 clocks (`kernel/clktree.py`), Samsung's INT, RAM and power domain code works on them (`kernel/world.py`), and a second kernel
-without the module gets the same orders. After every step all clocks are compared, and every single write is checked: scalers never faster than their voltage allows, the crossbar never above 532 MHz unless the RAM is at its
-highest level. 8 runs with 200 to 250 random steps each, each of the 72 switches by itself (both orders), a user who comes in the moment the PLL changes, a PLL that never gets steady, sleep, unloading, other kernels: passed.
-
-What it can't show: whether the crossbar is stable at 600 MHz while INT is below 400 MHz (650 mV instead of 725). Both clean Slingshot runs had INT at 400 or more.
+The tests (`kernel/phones.py`) run in the emulator: the kernel registers its own 972 clocks (`kernel/clktree.py`), Samsung's INT, RAM and power domain code works on them (`kernel/world.py`), and a second
+kernel without the change gets the same orders. After every step all clocks are compared, and every single write is checked: scalers never faster than their voltage allows, the crossbar never above 532 MHz
+unless the RAM is at its highest level, the storage always at 26 MHz or nothing. Random steps, each of the 72 switches by itself (both orders), a PLL that never gets steady, sleep, unloading, other kernels.
+`test_crossbar.py` does this with the module, `kernel/mif/emu_crossbar.py` with the kernel from `kernel/mif/bake_crossbar.py`.
 
 ```sh
 make -C $KERNEL_OUT ARCH=arm64 CROSS_COMPILE=aarch64-linux-android- M=$PWD modules

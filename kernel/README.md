@@ -11,8 +11,9 @@ into Inferno. There are two ways to build it:
 |---|---|
 | `bake.py` | The patch. Compares every place with what must be there before it changes, and refuses any other kernel |
 | `cave.S` | The new code: delays, automatic voltage, sleep, unsupported RAM |
-| `bake_crossbar.py`, `cave_crossbar.S` | Crossbar at 600 instead of 532 MHz while the RAM is at the new speed. **Not usable yet:** made for BUS1_PLL, which display and storage need, and it would never give the PLL back. Gets rewritten for MFC_PLL, see [lab/bus](../lab/bus/README.md#600-mhz-from-mfc_pll) |
-| `clktree.py`, `world.py` | The kernel's complete clock tree in the emulator, registered by its own code, with Samsung's INT, RAM and power domain code on top. Used by `lab/bus/test_crossbar.py` |
+| `bake_crossbar.py`, `cave_crossbar.S` | Crossbar at 600 instead of 532 MHz (`--mhz` 600 to 656) while the RAM is at the new speed, see [lab/bus](../lab/bus/README.md#600-mhz-from-mfc_pll). Last step, after `heat/`. Not run on a phone yet, the module `lab/bus/crossbar.c` does the same and passed 3DMark |
+| `clktree.py`, `world.py`, `phones.py` | The kernel's complete clock tree in the emulator, registered by its own code, Samsung's INT, RAM and power domain code on top, and the tests for the crossbar |
+| `emu_crossbar.py` | Runs the crossbar kernel next to the one it was made from and compares all clocks |
 | `emu_bake.py`, `emu_limits.py` | Run the patched kernel's own RAM code in an emulator: all level changes, limits, heat, sleep, start |
 | `pack.sh` | Puts the kernel into a flashable zip |
 | `init.inferno.rc`, `ramdisk.sh` | The start script (fast step 30 seconds after the boot) and how the installer adds or removes it |
@@ -37,8 +38,15 @@ python3 kernel/heat/emu_heat.py Image.full dt.heat kallsyms.txt           # thro
 python3 kernel/test_zip.py out.zip Insomniac-Kernel-Zero-G928F-GPU772.img # installer
 ```
 
-**2.1 test** (29 December, 668 MHz) was never handed out, because 668 MHz froze in 3DMark. Its patch is commit 33ed281. The next one makes 600 MHz:
-`python3 kernel/mif/bake_crossbar.py --name NAME Image.full Image.30 kallsyms.txt $LLVM`, then `emu_bake.py` and `pack.sh` as above. The name can have 31 characters at most.
+**3.0.0** (in work) is `Image.full` plus the crossbar:
+
+```sh
+python3 kernel/mif/bake_crossbar.py --mhz 600 --name NAME Image.full Image.30 kallsyms.txt $LLVM      # the name can have 31 characters at most
+python3 kernel/mif/emu_crossbar.py Image.full Image.30 kallsyms.txt 200 1 600                          # all clocks, next to Image.full (steps, seed, MHz)
+python3 kernel/mif/emu_bake.py --mhz 600 Image.30 kallsyms.txt inferno_mif.ko                          # RAM, then emu_gpu.py, emu_heat.py, pack.sh and test_zip.py as above
+```
+
+An earlier 2.1 test (668 MHz, commit 33ed281) was never handed out, because 668 MHz froze in 3DMark.
 
 **Release 2.0.0** (26 December): `Image.full` 0d8e244f…7f86, zip 643c4e80…6909. The kernel is beta 5 with another name, 16 bytes differ, and the start script
 also switches off the limits of Samsung's heat service. A first zip without that, 678f53cf…add6, was never published. The Zero repository has

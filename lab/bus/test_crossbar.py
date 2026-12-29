@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Runs crossbar.ko in the emulator on the kernel's complete clock tree, next to a second kernel without the module.
 
-usage: test_crossbar.py Image kallsyms.txt crossbar.ko [steps [seed [MHz]]]      (needs unicorn, pyelftools)
+usage: test_crossbar.py Image kallsyms.txt crossbar.ko [steps [seed [MHz [Image.crossbar]]]]      (needs unicorn, pyelftools)
 
+Image.crossbar is a kernel from mif/bake_crossbar.py with the same MHz: there the module may only measure.
 The tests that every way to 600 MHz has to pass are in kernel/phones.py. Here is the loading of a module, and what only the module does.
 """
 import os, random, re, sys
@@ -119,4 +120,10 @@ assert n.call('start') == 0; c.guard = False
 for at, value in ((CON, Speeds.fast), (CON, 234 << 16 | 12 << 8), (TOPC + 0x120, 150 << 16 | 6 << 8), (TOPC + 0x100, 0xa0960600)):
     old = c.r32(at); c.w32(at, value); r = n.write(GO); text = n.read(); c.w32(at, old); assert r == -16 and 'NOT AS EXPECTED' in text and stock(c) == clean and n.hold == 0, (r, text)
 c.guard = True; assert 'NOT' not in n.read(); n.call('stop'); assert stock(c) == clean and not n.proc; print('another kernel, another module or a source with another speed: refused, nothing changed')
+if len(sys.argv) > 7:                                                  # a kernel that does it by itself
+    d = phones.Phone(sys.argv[7], kallsyms, int_uv=INT_UV[:9] + INT_UV[8:11]); d.patched = True; w = Module(d); d.domain('pd-vpp', True); d.int_to(200000); clean = stock(d)
+    assert w.call('start') == 0 and 'not measuring' in w.read() and w.hold == 0; d.ram_to(0); assert d.crossbar() == MHZ; clean = stock(d); assert w.write(GO) == 4 and w.hold == 0 and stock(d) == clean; w.work(500)
+    d.on(UFS); w.work(5); d.on(UFS, -1); w.work(5); text = w.read(); print(text, end=''); assert 'GOOD: %d MHz' % MHZ in text and 'storage' in text and 'moved away by the kernel' in text and w.hold == 0
+    w.call('sleep_event', w.proc['pm'], 3, 0); assert d.crossbar() == MHZ and stock(d) == clean; assert w.write('532\n') == 4 and 'not measuring' in w.read() and d.crossbar() == MHZ; w.write(GO); w.call('stop')
+    assert not w.proc and stock(d) == clean and d.crossbar() == MHZ; print('on a kernel that does it by itself the module only measures')
 print('ALL PASSED')
