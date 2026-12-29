@@ -33,7 +33,7 @@ INT levels 560, 550, 334 and 266 use too. The supply is probably VDD_MIF, becaus
   up to 937.5 mV on `vdd_mif`. For tests only, because it slowed the display and the storage down.
 - `crosswatch.c`: read-only module with `/proc/crosswatch`. Looks every 2 ms who uses BUS1_PLL besides the crossbar and what the crossbar runs at (`echo 1`, play, `echo 0`, `cat`).
   `test_crosswatch.py` runs it in the emulator.
-- `buslab.c`: GPU and CPU speed for each setting of RAM, crossbar and INT, in turns, with a check of the copied data.
+- `buslab.c`: GPU and CPU speed for each setting of RAM, crossbar and INT, in turns, with a check of the copied data. `buslab 8 1812:532 1812:600 1812:632` compares the new speeds (72 s).
 - `test_crossbar.py Image kallsyms.txt crossbar.ko [steps [seed]]`: the module in an emulator, on the kernel's complete clock tree and next to a second kernel without it.
   `test_buslab.c`: the tool on a pretend phone.
 

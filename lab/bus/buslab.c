@@ -7,7 +7,7 @@
  *
  *   buslab                                 Samsung's clocks and below: what holds the RAM back?
  *   buslab ROUNDS RAM:CROSSBAR[:INT] ...   own list, 4 to 20 rounds, the first one is what the others are compared with
- *   buslab 8 1812:532 1812:668             the faster crossbar
+ *   buslab 8 1812:532 1812:600 1812:632    the faster crossbar
  *
  * RAM is one of the kernel's levels, 1812 1552 1264 1026 ... The crossbar can only be chosen at the highest level, the
  * others have their own: 1552 532, 1264 468, 1026 400. INT is 560 (highest), 500, 400, 334, 266 ... The settings take turns
@@ -237,12 +237,18 @@ static int state(const struct speed *s, char *out, size_t size)
 	char b[1024], *p;
 
 	get(KNOB, b, sizeof b);
-	sscanf(b, "RAM %u MHz, wanted %*u, at %u", &ram, &uv);
-	if ((p = strstr(b, "crossbar ")))
-		sscanf(p, "crossbar %u", &xbar);
-	if ((p = strstr(b, "INT: BUS0 ")))
-		sscanf(p, "INT: BUS0 %u", &b0);
-	snprintf(out, size, "RAM %u MHz, crossbar %u MHz, INT buses %u MHz, RAM controller %.2f mV", ram, xbar / 1000, b0 / 1000, uv / 1000.);
+	if (!strncmp(b, "now: ", 5)) {		/* the module of today, the other one is that of commit 7cbdabe */
+		sscanf(b, "now: crossbar %u MHz, RAM %u MHz at %u uV, INT %u MHz", &xbar, &ram, &uv, &b0);
+		xbar *= 1000;
+		b0 *= 1000;
+	} else {
+		sscanf(b, "RAM %u MHz, wanted %*u, at %u", &ram, &uv);
+		if ((p = strstr(b, "crossbar ")))
+			sscanf(p, "crossbar %u", &xbar);
+		if ((p = strstr(b, "INT: BUS0 ")))
+			sscanf(p, "INT: BUS0 %u", &b0);
+	}
+	snprintf(out, size, "RAM %u MHz, crossbar %u MHz, INT %u MHz, RAM controller %.2f mV", ram, xbar / 1000, b0 / 1000, uv / 1000.);
 	return ram != (unsigned int)s->ram || (s->xbar && xbar != s->xbar * 1000U);
 }
 

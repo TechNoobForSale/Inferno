@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * buslab.c on a pretend phone: devfreq files that behave like the kernel's, and a GPU whose speed depends on the clocks.
- *   gcc -O2 -o test_buslab test_buslab.c -lpthread && for i in 0 1 2 3 4; do ./test_buslab $i; done
- * On a PC the CPU copies are plain C. To run the real ARM code, build it with -static for arm64 and use qemu-aarch64. The first version
+ *   gcc -O2 -o test_buslab test_buslab.c -lpthread && for i in 0 1 2 3 4 5; do ./test_buslab $i; done
+ * On a PC the CPU copies are plain C. To run the real ARM code, build it for arm64 with -static and use qemu-aarch64 (Bionic also wants
+ * -fno-emulated-tls and a __thread variable aligned to 64 bytes then). The first version
  * was only tested on a PC: its last copy missed the end and crashed on the phone.
  */
 #define _GNU_SOURCE
@@ -67,7 +68,7 @@ struct df { long min, max, cur; const long *list; };
 static const long ram_list[] = { 1812000, 1552000, 1264000, 1026000, 836000, 635000, 543000, 416000, 0 };
 static const long int_list[] = { 560000, 550000, 540000, 530000, 520000, 510000, 500000, 400000, 334000, 266000, 200000, 100000, 0 };
 static struct df ram = { 100000, 1812000, 1552000, ram_list }, in = { 100000, 560000, 100000, int_list };
-static int xbar = 532, gmin, gmax, refused;
+static int xbar = 532, gmin, gmax, refused, today;
 static long cpufreq[2][2] = { { 400000, 1500000 }, { 800000, 2100000 } };
 static void update(struct df *d)
 {
@@ -84,7 +85,7 @@ static int put(const char *p, const char *f, ...)
 	if (d) {
 		if (strstr(p, "min_freq")) { if (v > d->max) return refused++, -1; d->min = v; } else { if (v < d->min) return refused++, -1; d->max = v; }
 		update(d);
-	} else if (!strcmp(p, "/proc/crossbar")) { if (v != 400 && v != 468 && v != 532 && v != 668) return -1; xbar = v; }
+	} else if (!strcmp(p, "/proc/crossbar")) { if (today ? v != 532 && (v < 600 || v > 656 || v % 8) : v != 400 && v != 468 && v != 532 && v != 668) return -1; xbar = v; }
 	else if (strstr(p, "dvfs_min_lock")) gmin = v; else if (strstr(p, "dvfs_max_lock")) gmax = v;
 	else if (strstr(p, "cpufreq/")) {
 		long *c = cpufreq[strstr(p, "cpu4") != NULL];
@@ -94,6 +95,7 @@ static int put(const char *p, const char *f, ...)
 }
 static int get(const char *p, char *b, size_t n)
 {
+	if (!strcmp(p, "/proc/crossbar") && today) return snprintf(b, n, "now: crossbar %d MHz, RAM %ld MHz at 900000 uV, INT %ld MHz at 725000 uV\n", crossbar(), ram.cur / 1000, in.cur / 1000);
 	if (!strcmp(p, "/proc/crossbar")) return snprintf(b, n, "RAM %ld MHz, wanted %ld, at 900000 uV\ncrossbar %d kHz, its slow part 1 kHz, chosen for RAM 1812: %d MHz\nINT: BUS0 %d kHz, BUS1 1 kHz\n",
 		ram.cur / 1000, ram.cur / 1000, crossbar() * 1000, xbar, in.cur >= 550000 ? 532000 : 400000);
 	long v = strstr(p, "mif/min") ? ram.min : strstr(p, "mif/max") ? ram.max : strstr(p, "int/min") ? in.min : strstr(p, "int/max") ? in.max :
@@ -139,6 +141,7 @@ int main(int argc, char **argv)
 	else if (which == 1) { wrong_bit = 1; assert(buslab_main(4, two) == 2 && xbar == 668); }
 	else if (which == 3) { in.min = in.max = 400000; assert(buslab_main(5, all) == 1 && !changed && ram.min == 100000); in.min = 100000; in.max = 560000; }
 	else if (which == 4) { crash = 1; if (!fork()) exit(buslab_main(5, all)); int st; wait(&st); assert(WIFSIGNALED(st) && WTERMSIG(st) == SIGSEGV); puts("a crash puts the clocks back"); return 0; }
+	else if (which == 5) { char *now3[] = { "buslab", "4", "1812:532", "1812:600", "1812:632", NULL }; today = 1; assert(!buslab_main(5, now3)); }
 	else { assert(buslab_main(4, no) && !changed); assert(buslab_main(3, half)); }
 	leave();
 	assert(ram.min == 100000 && ram.max == 1812000 && in.min == 100000 && in.max == 560000 && xbar == 532 && !gmin && !gmax && !refused);
