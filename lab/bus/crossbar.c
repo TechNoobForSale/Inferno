@@ -1,90 +1,395 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
- * crossbar - the clock of the junction between CPU, GPU and RAM on the Exynos 7420 (Insomniac Kernel Zero 2)
+ * crossbar - 600 instead of 532 MHz for the junction between CPU, GPU and RAM of the Exynos 7420 (Insomniac Kernel Zero 2)
  *
- * All traffic to the RAM goes through the block CCORE. The RAM driver has a table with one CCORE clock for every RAM
- * level. Samsung stops at 532 MHz for the two highest levels. This module changes the entry of the highest level only.
- * Every lower level, the start, sleep and restart keep Samsung's clocks. With 400, 468, 532 and 668 MHz only the source of
- * CCORE changes, no PLL gets another speed, so no other part of the chip runs at another speed.
+ * All traffic to the RAM goes through the block CCORE. Samsung's RAM driver gives it 532 MHz (CCI_PLL) at the two highest RAM
+ * levels. It can also run from MFC_PLL, the clock source of the video decoder (468 MHz), which is switched off most of the time.
+ * This module runs MFC_PLL at 600 MHz for the crossbar, only while the RAM is at its highest level and nobody else uses that PLL.
  *
- * Linux switches a PLL off while nobody uses it, BUS1_PLL (668 MHz) most of the time. So the module switches the PLL on
- * and waits until it is steady before CCORE moves to it, and keeps it on as long as that clock is chosen.
+ * Nobody else ever gets 600 MHz: the kernel has to switch the PLL on for its first user (clk_enable), and there the crossbar goes back
+ * to 532 and the PLL to 468 MHz before that user has it. In the kernel's own books the crossbar stays at 532 MHz and the PLL is off.
  *
- *   cat /proc/crossbar          clocks and voltage as they are in the hardware. Changes nothing
- *   echo 668 > /proc/crossbar   668 MHz while the RAM is at its highest speed (400, 468, 532 and 668 are possible)
- *   echo 600 > /proc/crossbar   the steps of 4 MHz from 536 to 664 MHz, for tests only: they slow BUS1_PLL down, and camera and
- *                               display use it at times. It is changed while it is off, or not at all (EBUSY). It gets its
- *                               668 MHz back with 668, before sleep and with rmmod
- *   echo 668 925 > /proc/crossbar   the same with more voltage for the RAM controller (vdd_mif) at the highest RAM speed only:
- *                               912, 925 or 937 mV (912.5 and 937.5). Without the second number it keeps the kernel's own, 900 mV.
- *                               937.5 is what Samsung gives the weakest chips at 1552 MHz, more is refused
- *   echo 532 > /proc/crossbar   Samsung's clock again, so does rmmod or a restart
+ * The display's scalers (VPP) use MFC_PLL too, while INT is at 266, 200 or 100 MHz. At these levels they get CCI_PLL with the same
+ * divider instead: 266, 177 and 133 MHz, never less than Samsung's 234, 156 and 117. Samsung allows 266 MHz with the voltage of INT 334, so
+ * INT 266, 200 and 100 get the voltage of the next higher level. BUS1_PLL, which display and storage use, isn't touched.
  *
- * It also loads on a kernel that has 668 MHz built in (kernel/mif/bake_crossbar.py). There rmmod brings back 668.
+ *   echo 600 > /proc/crossbar   600 MHz from now on, whenever the RAM is at its highest speed. Starts the measurement at zero
+ *   cat /proc/crossbar          what runs now, how long the crossbar really had 600 MHz, and who else used the PLL
+ *   echo 532 > /proc/crossbar   everything as Samsung made it. So does rmmod or a restart
  */
 #include <linux/module.h>
-#include <linux/clk.h>
+#include <linux/clk-private.h>
+#include <linux/clk-provider.h>
 #include <linux/delay.h>
-#include <linux/kernel.h>
-#include <linux/kallsyms.h>
+#include <linux/hrtimer.h>
 #include <linux/io.h>
+#include <linux/kallsyms.h>
+#include <linux/kernel.h>
+#include <linux/kthread.h>
 #include <linux/mutex.h>
+#include <linux/opp.h>
+#include <linux/pm_qos.h>
 #include <linux/proc_fs.h>
-#include <linux/suspend.h>
-#include <linux/seq_file.h>
-#include <linux/uaccess.h>
 #include <linux/regulator/consumer.h>
+#include <linux/seq_file.h>
+#include <linux/slab.h>
+#include <linux/suspend.h>
+#include <linux/uaccess.h>
 
 /* addresses in GPU772 and the kernels made from it, checked at load */
-#define VA_DATA		0xffffffc001a36648UL	/* pointer to struct devfreq_data_mif */
-#define D_VDD		0x10
-#define D_LOCK		0x28
-#define D_VOLT_MAX	0x11c			/* the driver never asks for more than this */
-#define D_CUR_FREQ	0x120
-#define D_SET_FREQ	0x148
-#define VA_SET_FREQ	0xffffffc000843034UL
-#define VA_SET_VOLT	0xffffffc000842fd8UL	/* exynos7_devfreq_mif_set_volt(data, uV, highest uV) */
-#define VA_UV_OFFSET	0xffffffc001540530UL	/* the kernel's own undervolt, one word per level */
-#define VA_SWITCH	0xffffffc000841c64UL	/* exynos7_devfreq_ccore_set_freq(old level, new level) */
-#define VA_ROWS		0xffffffc001543c38UL	/* aclk_ccore_532[], one row per RAM level */
-#define VA_OPP		0xffffffc001543800UL	/* devfreq_mif_opp_list[] */
-
-#define STOCK_HZ	532000000UL
-#define FAST_UV		875000			/* least voltage for more than Samsung's clock */
+#define VA_RAM		0xffffffc001a36648UL	/* pointer to struct devfreq_data_mif */
+#define R_VDD		0x10
+#define R_LOCK		0x28
+#define R_CUR		0x120
+#define R_SET		0x148			/* mif_set_freq(data, new level, old level) */
+#define VA_RAM_OPP	0xffffffc001543800UL	/* devfreq_mif_opp_list[] */
+#define VA_CCORE_ROW	0xffffffc001543c38UL	/* aclk_ccore_532[0] */
+#define VA_CCORE_FROM	0xffffffc001543f10UL	/* its source, CCI_PLL */
+#define VA_INT		0xffffffc001a36660UL	/* pointer to struct devfreq_data_int */
+#define I_DEV		0
+#define I_VDD		0x10
+#define I_LOCK		0x28
+#define I_CUR		0x68
+#define VA_INT_LIST	0xffffffc0015428c8UL	/* devfreq_clk_int_info_list[], one table per clock */
+#define VA_MUX_LOCK	0xffffffc001a36030UL	/* samsung_composite_mux_set_parent() */
+#define VA_SAME_LEVEL	0xffffffc00084472cUL	/* kernel/mif/bake_crossbar.py changes this instruction */
 
 #define CMU_TOPC	0x10570000
-#define CMU_CCORE	0x105b0000
-#define PLL_ON		(BIT(31) | BIT(29))	/* enabled and locked */
+#define CON_CCI		0x100
+#define CON_BUS1	0x120
+#define CON_MFC		0x130
+#define SEL		0x208			/* bits 0-3: the crossbar's source */
+#define FROM_CCI	2
+#define FROM_MFC	3
+#define LOCKED		BIT(29)
+#define PLL(m, p, s)	((m) << 16 | (p) << 8 | (s))	/* 24 MHz * m / p / 2^s */
+#define PLL_MASK	PLL(0x3ff, 0x3f, 7)
+#define SLOW		PLL(234, 6, 1)		/* 468 MHz, Samsung's */
+#define FAST		PLL(150, 6, 0)		/* 600 MHz */
 
-struct sources { int *pair; unsigned int n; };
-struct row { u64 level, hz, pll; struct sources *from; };
-struct opp_row { u64 level, khz, uv; };
+#define INT_HOLD	400000			/* from here on up the scalers don't use MFC_PLL */
+#define INT_LEVELS	12
+#define VPP_FIRST	9			/* INT 266, then 200 and 100 */
 
-/* Samsung's own four source lists. The one for 668 MHz is in the kernel, but no level uses it */
-static const struct { unsigned long hz, from; int clk; u32 con, sel; const char *pll; } way[] = {
-	{ 400000000, 0xffffffc001543f40UL, 7, 0x110, 0, "bus0_pll" },	/* a quarter of it */
-	{ 468000000, 0xffffffc001543ef8UL, 10, 0x130, 3, "mfc_pll" },
-	{ 532000000, 0xffffffc001543f10UL, 9, 0x100, 2, "cci_pll" },
-	{ 668000000, 0xffffffc001543f28UL, 8, 0x120, 1, "bus1_pll" },
-};
-#define STOCK 2
-#define FAST 3
-#define MOUT_CCORE 22
-#define BUS1_CON 0x120
-#define BUS1_M 167				/* 24 MHz * 167 / 6 = 668 MHz */
+struct table { u64 level, hz, pll, from; };	/* struct devfreq_clk_info */
+struct opp_row { u64 level, khz, uv; };		/* struct devfreq_opp_table */
 
-static struct row *rows = (struct row *)VA_ROWS;
-static struct opp_row *opp = (struct opp_row *)VA_OPP;
-static int (*set_volt)(char *data, unsigned long uv, unsigned long most) = (void *)VA_SET_VOLT;
-static int (*switch_ccore)(int old, int target) = (void *)VA_SWITCH;
+static const u32 int_khz[INT_LEVELS] = { 560000, 550000, 540000, 530000, 520000, 510000, 500000, 400000, 334000, 266000, 200000, 100000 };
+static const struct { unsigned long at; int place; } vpp[] = { { 0xffffffc001545ca8UL, 8 }, { 0xffffffc0015434e8UL, 9 } };
+static const u64 stock_hz[] = { 234000000, 156000000, 117000000 }, new_hz[] = { 266000000, 178000000, 133000000 };
+
+static const struct opp_row *ram_opp = (void *)VA_RAM_OPP;
+static struct table **int_list = (void *)VA_INT_LIST;
+static spinlock_t *mux_lock = (void *)VA_MUX_LOCK;
+static char *ram, *ints;
+static void __iomem *topc;
+static struct clk *mfc;
+static const struct clk_ops *samsung;		/* the PLL's own functions */
+static struct clk_ops *mine;			/* a copy with pll_enable() in it */
+static int (*samsung_set)(char *data, int level, int old);
 static unsigned long (*enable_lock)(void);	/* the lock of clk_enable() and clk_disable() */
 static void (*enable_unlock)(unsigned long flags);
-static char *data;
-static void __iomem *topc, *ccore;
-static struct clk *held;			/* the PLL this module keeps on */
-static unsigned int wanted = STOCK_HZ / 1000000, found = STOCK_HZ / 1000000;	/* found: what the kernel has itself */
-static u32 own_uv, own_most, wanted_uv;	/* the kernel's voltage at the highest level and its limit, and the one chosen here */
+static void (*prepare_lock)(void);		/* the lock of clk_set_parent() */
+static void (*prepare_unlock)(void);
+static struct table *copy[2];
+static unsigned long *uv[4], stock_uv[4];	/* INT 334, 266, 200 and 100 */
+static struct pm_qos_request hold;
+static struct task_struct *task;
+static bool on, moved, asleep;
 static DEFINE_MUTEX(turn);
+
+#define MAX_NAMES 24
+static struct {
+	u64 all, top, fast, by_int[INT_LEVELS + 1], used;	/* microseconds */
+	unsigned int visits, returned, unsteady;
+	struct { const char *name; u64 us; } user[MAX_NAMES];
+} s;
+
+/* ---- the clock ------------------------------------------------------------------------------------------------------- */
+
+static bool is_fast(void)
+{
+	return (readl(topc + CON_MFC) & PLL_MASK) == FAST;
+}
+
+static bool has_600(void)
+{
+	return (readl(topc + SEL) & 15) == FROM_MFC && is_fast();
+}
+
+/* the switch in front of the crossbar. Other switches are in the same register, so with the lock of Samsung's driver */
+static void select(u32 source)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(mux_lock, flags);
+	writel((readl(topc + SEL) & ~15) | source, topc + SEL);
+	spin_unlock_irqrestore(mux_lock, flags);
+	udelay(2);
+}
+
+/* PLL off, and another speed. With the lock of clk_enable(). Nobody uses the PLL */
+static void tune(u32 to)
+{
+	samsung->disable(mfc->hw);
+	udelay(2);
+	writel((readl(topc + CON_MFC) & ~PLL_MASK) | to, topc + CON_MFC);
+}
+
+/* The crossbar back to 532 MHz, the PLL off and back to 468. Nothing to do if it isn't at 600. With the lock of clk_enable() */
+static void give_back(void)
+{
+	if (is_fast()) {
+		select(FROM_CCI);
+		tune(SLOW);
+	}
+}
+
+/* 600 MHz, if nobody uses the PLL. The RAM is at its highest level, and its driver's lock is held */
+static void take(void)
+{
+	unsigned long flags = enable_lock();
+	int t;
+
+	if (mfc->enable_count || (readl(topc + SEL) & 15) != FROM_CCI || (readl(topc + CON_MFC) & PLL_MASK) != SLOW) {
+		enable_unlock(flags);
+		return;
+	}
+	tune(FAST);
+	samsung->enable(mfc->hw);
+	enable_unlock(flags);
+	for (t = 0; t < 50 && !(readl(topc + CON_MFC) & LOCKED); t++)
+		udelay(10);
+	flags = enable_lock();
+	if (is_fast()) {			/* nobody took the PLL in the meantime */
+		if (readl(topc + CON_MFC) & LOCKED) {
+			select(FROM_MFC);
+		} else {
+			give_back();
+			s.unsteady++;
+		}
+	}
+	enable_unlock(flags);
+}
+
+/* clk_enable() switches the PLL on for its first user, and holds its lock */
+static int pll_enable(struct clk_hw *hw)
+{
+	s.visits++;
+	if (is_fast())
+		s.returned++;
+	give_back();
+	return samsung->enable(hw);
+}
+
+/* the RAM driver changes the level, and holds its lock */
+static int ram_set(char *data, int level, int old)
+{
+	unsigned long flags;
+	int ret;
+
+	if (level) {
+		flags = enable_lock();
+		give_back();
+		enable_unlock(flags);
+	}
+	ret = samsung_set(data, level, old);
+	if (!level && on && !asleep)
+		take();
+	return ret;
+}
+
+static bool at_top(void)
+{
+	return *(unsigned long *)(ram + R_CUR) == ram_opp[0].khz;
+}
+
+/* ---- the display's scalers --------------------------------------------------------------------------------------------- */
+
+/* INT stays at 400 MHz or more meanwhile, there the scalers use other sources. Samsung's driver does the next change itself */
+static int move_scalers(bool away)
+{
+	struct mutex *lock = (struct mutex *)(ints + I_LOCK);
+	int i, t, ret = -EBUSY;
+
+	if (moved == away)
+		return 0;
+	pm_qos_update_request(&hold, INT_HOLD);
+	for (t = 0; t < 200 && ret; t++) {
+		mutex_lock(lock);
+		if (*(unsigned long *)(ints + I_CUR) >= INT_HOLD) {
+			for (i = 0; i < 2; i++)
+				int_list[vpp[i].place] = away ? copy[i] : (struct table *)vpp[i].at;
+			for (i = 1; i < 4; i++)
+				*uv[i] = away ? stock_uv[i - 1] : stock_uv[i];
+			moved = away;
+			ret = 0;
+		}
+		mutex_unlock(lock);
+		if (ret)
+			msleep(10);
+	}
+	pm_qos_update_request(&hold, 0);
+	return ret;
+}
+
+/* ---- the measurement ---------------------------------------------------------------------------------------------------- */
+
+static void count(const char *name, u64 us)
+{
+	int i;
+
+	for (i = 0; i < MAX_NAMES - 1 && s.user[i].name && s.user[i].name != name; i++)
+		;
+	s.user[i].name = i < MAX_NAMES - 1 ? name : "others";
+	s.user[i].us += us;
+}
+
+/* everybody who runs from the PLL now: the first block switch below it, or the last clock if there is none */
+static void who(struct clk *c, u64 us, int depth)
+{
+	struct clk *child;
+	bool last = true;
+
+	hlist_for_each_entry(child, &c->children, child_node) {
+		if (!child->enable_count)
+			continue;
+		last = false;
+		if (!strncmp(child->name, "mout_aclk", 9) || !strncmp(child->name, "mout_sclk", 9) || !strncmp(child->name, "mout_pclk", 9))
+			count(child->name + 5, us);
+		else if (depth < 12)
+			who(child, us, depth + 1);
+	}
+	if (last && c != mfc)
+		count(c->name, us);
+}
+
+static int work(void *unused)
+{
+	struct mutex *lock = (struct mutex *)(ram + R_LOCK);
+	ktime_t t = ktime_get(), n;
+	unsigned int looks = 0;
+	unsigned long khz;
+	bool top;
+	s64 us;
+	int i;
+
+	while (!kthread_should_stop()) {
+		usleep_range(1900, 2100);
+		n = ktime_get();
+		us = ktime_us_delta(n, t);
+		t = n;
+		top = at_top();
+		khz = *(unsigned long *)(ints + I_CUR);
+		for (i = 0; i < INT_LEVELS && int_khz[i] != khz; i++)
+			;
+		s.all += us;
+		s.by_int[i] += us;
+		if (top) {
+			s.top += us;
+			s.fast += has_600() ? us : 0;
+		}
+		if (mfc->enable_count) {
+			s.used += us;
+			prepare_lock();
+			who(mfc, us, 0);
+			prepare_unlock();
+		}
+		if (++looks % 25 == 0 && top && !has_600()) {	/* every 50 ms: is the PLL free again? */
+			mutex_lock(lock);
+			if (on && !asleep && at_top())
+				take();
+			mutex_unlock(lock);
+		}
+	}
+	return 0;
+}
+
+/* ---- on and off --------------------------------------------------------------------------------------------------------- */
+
+static void hook(bool in)
+{
+	struct mutex *lock = (struct mutex *)(ram + R_LOCK);
+	unsigned long flags;
+
+	if (in) {
+		prepare_lock();
+		flags = enable_lock();
+		mfc->ops = mine;
+		enable_unlock(flags);
+		prepare_unlock();
+	}
+	mutex_lock(lock);
+	on = in;
+	*(void **)(ram + R_SET) = in ? (void *)ram_set : (void *)samsung_set;
+	if (in && !asleep && at_top())
+		take();
+	if (!in) {
+		flags = enable_lock();
+		give_back();
+		enable_unlock(flags);
+	}
+	mutex_unlock(lock);
+	if (!in) {
+		prepare_lock();
+		flags = enable_lock();
+		mfc->ops = samsung;
+		enable_unlock(flags);
+		prepare_unlock();
+		synchronize_sched();
+	}
+}
+
+static int choose(unsigned int mhz)
+{
+	int ret;
+
+	if (task)
+		kthread_stop(task);
+	task = NULL;
+	if (mhz == 532) {
+		if (on)
+			hook(false);
+		return move_scalers(false);
+	}
+	ret = move_scalers(true);
+	if (ret)
+		return ret;
+	memset(&s, 0, sizeof(s));
+	if (!on)
+		hook(true);
+	task = kthread_run(work, NULL, "crossbar");
+	if (IS_ERR(task)) {
+		ret = PTR_ERR(task);
+		task = NULL;
+		hook(false);
+		move_scalers(false);
+	}
+	return ret;
+}
+
+/* sleep always starts from Samsung's clocks */
+static int sleep_event(struct notifier_block *nb, unsigned long event, void *v)
+{
+	struct mutex *lock = (struct mutex *)(ram + R_LOCK);
+	unsigned long flags;
+
+	if (event != PM_SUSPEND_PREPARE && event != PM_POST_SUSPEND)
+		return NOTIFY_OK;
+	mutex_lock(lock);
+	asleep = event == PM_SUSPEND_PREPARE;
+	if (asleep) {
+		flags = enable_lock();
+		give_back();
+		enable_unlock(flags);
+	}
+	mutex_unlock(lock);		/* afterwards work() takes it again */
+	return NOTIFY_OK;
+}
+
+static struct notifier_block sleeper = { .notifier_call = sleep_event };
+
+/* ---- /proc/crossbar ----------------------------------------------------------------------------------------------------- */
 
 static u32 pll_khz(u32 con)
 {
@@ -93,261 +398,76 @@ static u32 pll_khz(u32 con)
 	return p ? (u32)((u64)24000 * (v >> 16 & 0x3ff) / p) >> (v & 7) : 0;
 }
 
-/* the four PLLs behind the switches of CMU_TOPC, as they arrive at CCORE, BUS0 and BUS1 */
-static u32 source_khz(u32 sel)
+static u32 crossbar_khz(void)
 {
 	static const u32 con[] = { 0x110, 0x120, 0x100, 0x130 };
-	u32 mux, v = pll_khz(con[sel & 3]);
+	u32 sel = readl(topc + SEL) & 15, mux = readl(topc + 0x200), khz;
 
 	if (sel > 11)
 		return 0;
-	mux = readl(topc + 0x200);
-	if (!(mux >> (sel & 3) * 4 & 1))
-		v = 24000;				/* the crystal instead of the PLL */
+	khz = mux >> (sel & 3) * 4 & 1 ? pll_khz(con[sel & 3]) : 24000;
 	if (!(sel & 3))
-		v >>= mux >> 16 & 3;			/* BUS0_PLL has a divider of its own */
-	return v >> (sel >> 2);
+		khz >>= mux >> 16 & 3;
+	return (khz >> (sel >> 2)) / ((readl(topc + 0x600) & 15) + 1);
 }
 
-static u32 clock_khz(int bit)
+static u32 per_mille(u64 part, u64 all)
 {
-	return source_khz(readl(topc + 0x208) >> bit & 15) / ((readl(topc + 0x600) >> bit & 15) + 1);
+	return all ? (u32)div64_u64(part * 1000, all) : 0;
 }
+
+#define PCT(a, b) per_mille(a, b) / 10, per_mille(a, b) % 10
 
 static int show(struct seq_file *m, void *v)
 {
-	static const struct { const char *name; u32 con; } pll[] = {
-		{ "BUS0", 0x110 }, { "BUS1", 0x120 }, { "CCI", 0x100 }, { "MFC", 0x130 }, { "RAM", 0x150 },
-	};
-	struct mutex *lock = (struct mutex *)(data + D_LOCK);
+	struct mutex *lock = (struct mutex *)(ram + R_LOCK);
+	u32 share;
 	int i;
 
-	mutex_lock(lock);
-	seq_printf(m, "RAM %u MHz, wanted %lu, at %d uV\n", pll_khz(0x150) / 2000, *(unsigned long *)(data + D_CUR_FREQ) / 1000,
-		   regulator_get_voltage(*(struct regulator **)(data + D_VDD)));
-	seq_printf(m, "highest RAM speed gets %llu uV\n", opp[0].uv);
-	seq_printf(m, "crossbar %u kHz, its slow part %u kHz, chosen for RAM %llu: %llu MHz\n", clock_khz(0),
-		   clock_khz(0) / ((readl(ccore + 0x600) & 7) + 1), opp[0].khz / 1000, rows[0].hz / 1000000);
-	seq_printf(m, "INT: BUS0 %u kHz, BUS1 %u kHz\n", clock_khz(8), clock_khz(12));
-	for (i = 0; i < ARRAY_SIZE(pll); i++)
-		seq_printf(m, "%s_PLL %u kHz%s, ", pll[i].name, pll_khz(pll[i].con),
-			   (readl(topc + pll[i].con) & PLL_ON) == PLL_ON ? "" : " OFF");
-	seq_printf(m, "\nraw %08x %08x %08x %08x %08x\n", readl(topc + 0x200), readl(topc + 0x204), readl(topc + 0x208),
-		   readl(topc + 0x600), readl(ccore + 0x600));
-	mutex_unlock(lock);
-	return 0;
-}
-
-static void release(struct clk *pll)
-{
-	if (pll) {
-		clk_disable_unprepare(pll);
-		clk_put(pll);
-	}
-}
-
-static u32 fast_khz = 668000;		/* what BUS1_PLL has to run at */
-
-static u32 way_khz(int i)
-{
-	return i == FAST ? fast_khz : way[i].hz / 1000;
-}
-
-static bool runs(int i)
-{
-	return (readl(topc + way[i].con) & PLL_ON) == PLL_ON && source_khz(way[i].sel) == way_khz(i);
-}
-
-/* another speed for BUS1_PLL while nobody uses it. Linux goes on thinking that it runs at 668 MHz, so the dividers stay */
-static int tune(u32 m)
-{
-	unsigned long flags;
-	int t;
-	u32 v;
-
-	for (t = 0; t < 300; t++) {
-		flags = enable_lock();
-		v = readl(topc + BUS1_CON);
-		if ((v >> 16 & 0x3ff) != m && !(v & BIT(31)))
-			writel((v & ~(0x3ff << 16)) | m << 16, topc + BUS1_CON);
-		v = readl(topc + BUS1_CON);
-		enable_unlock(flags);
-		if ((v >> 16 & 0x3ff) == m)
-			return 0;
-		usleep_range(3000, 4000);
-	}
-	return -EBUSY;
-}
-
-static int set(unsigned int mhz)
-{
-	struct mutex *lock = (struct mutex *)(data + D_LOCK);
-	struct regulator *vdd = *(struct regulator **)(data + D_VDD);
-	struct clk *pll;
-	struct row old;
-	int i, t, ret = 0;
-
-	for (i = 0; i < ARRAY_SIZE(way) && way[i].hz != mhz * 1000000UL; i++)
-		;
-	if (i == ARRAY_SIZE(way))
-		return -EINVAL;
-	pll = clk_get(NULL, way[i].pll);
-	if (IS_ERR_OR_NULL(pll))
-		return -ENODEV;
-	ret = clk_prepare_enable(pll);
-	if (ret) {
-		clk_put(pll);
-		return ret;
-	}
-	for (t = 0; t < 200 && !runs(i); t++)
-		usleep_range(20, 50);
-
-	mutex_lock(lock);
-	old = rows[0];
-	if (!runs(i)) {
-		ret = -EIO;
-	} else if (way[i].hz > STOCK_HZ && (opp[0].uv < FAST_UV || (*(unsigned long *)(data + D_CUR_FREQ) == opp[0].khz &&
-								    regulator_get_voltage(vdd) < FAST_UV))) {
-		ret = -EPERM;
-	} else {
-		rows[0].hz = way[i].hz;
-		rows[0].from = (struct sources *)way[i].from;
-		if (*(unsigned long *)(data + D_CUR_FREQ) == opp[0].khz) {
-			switch_ccore(0, 0);
-			if (!runs(i) || clock_khz(0) != way_khz(i)) {
-				rows[0] = old;
-				switch_ccore(0, 0);
-				ret = -EIO;
-			}
-		}
-	}
-	mutex_unlock(lock);
-	if (ret) {
-		release(pll);
-		return ret;
-	}
-	release(held);
-	held = pll;
-	if (mhz == found) {				/* Linux looks after it, as without this module */
-		release(held);
-		held = NULL;
-	}
-	return 0;
-}
-
-/* the voltage of the highest RAM level. All other levels keep theirs */
-static int volts(u32 uv)
-{
-	struct mutex *lock = (struct mutex *)(data + D_LOCK);
-	struct regulator *vdd = *(struct regulator **)(data + D_VDD);
-	u32 *most = (u32 *)(data + D_VOLT_MAX);
-	int ret = 0;
-
-	mutex_lock(lock);
-	if (opp[0].uv != uv) {
-		u32 old = opp[0].uv;
-
-		opp[0].uv = uv;
-		*most = max(uv, own_most);
-		if (*(unsigned long *)(data + D_CUR_FREQ) == opp[0].khz) {
-			set_volt(data, uv, uv + 12500);
-			if (regulator_get_voltage(vdd) != uv) {
-				opp[0].uv = old;
-				*most = max(old, own_most);
-				set_volt(data, old, old + 12500);
-				ret = -EIO;
-			}
-		}
-	}
-	mutex_unlock(lock);
-	return ret;
-}
-
-static int clocks(unsigned int mhz)
-{
-	bool fast = mhz >= 536 && mhz <= 668 && mhz % 4 == 0;
-	u32 m = readl(topc + BUS1_CON) >> 16 & 0x3ff;
-	int ret;
-
-	if (!fast)
-		return set(mhz);
-	if (m != mhz / 4) {
-		ret = set(STOCK_HZ / 1000000);		/* off the PLL first */
-		if (!ret)
-			ret = tune(mhz / 4);
-		if (ret)
-			return ret;
-	}
-	fast_khz = mhz * 1000;
-	return set(668);
-}
-
-/* more voltage comes before the clock, less after it. The caller has the turn */
-static int choose(unsigned int mhz, u32 uv)
-{
-	u32 old = opp[0].uv;
-	int ret = uv > old ? volts(uv) : 0;
-
-	if (ret)
-		return ret;
-	ret = clocks(mhz);
-	return volts(ret ? old : uv) ?: ret;
-}
-
-/* as the kernel has it without this module */
-static int restore(void)
-{
-	int ret = set(STOCK_HZ / 1000000);
-
-	fast_khz = 4000 * BUS1_M;
-	if (!ret)
-		ret = volts(own_uv);
-	return ret ? ret : tune(BUS1_M);
-}
-
-/* sleep always starts from Samsung's clocks */
-static int sleep_event(struct notifier_block *nb, unsigned long event, void *v)
-{
-	int ret = 0;
-
 	mutex_lock(&turn);
-	if (event == PM_SUSPEND_PREPARE)
-		ret = restore();
-	else if (event == PM_POST_SUSPEND)
-		choose(wanted, wanted_uv);
+	mutex_lock(lock);
+	seq_printf(m, "now: crossbar %u MHz, RAM %lu MHz at %d uV, INT %lu MHz at %d uV\n", crossbar_khz() / 1000, *(unsigned long *)(ram + R_CUR) / 1000,
+		   regulator_get_voltage(*(struct regulator **)(ram + R_VDD)), *(unsigned long *)(ints + I_CUR) / 1000,
+		   regulator_get_voltage(*(struct regulator **)(ints + I_VDD)));
+	seq_printf(m, "video source: %u MHz, %s, used by others: %s. Scalers: %s\n", pll_khz(CON_MFC) / 1000,
+		   readl(topc + CON_MFC) & BIT(31) ? "on" : "off", mfc->enable_count ? "yes" : "no", moved ? "moved away" : "as Samsung made them");
+	mutex_unlock(lock);
+	if (!on) {
+		seq_puts(m, "600 MHz is not switched on\n");
+	} else {
+		share = per_mille(s.fast, s.top);
+		seq_printf(m, "%s: 600 MHz for %u.%u %% of the time with the RAM at %llu MHz\n",
+			   !s.top ? "NOTHING MEASURED" : share >= 990 ? "GOOD" : share >= 900 ? "FAIR" : "BAD", share / 10, share % 10, ram_opp[0].khz / 1000);
+		seq_printf(m, "measured %llu s, RAM at %llu MHz for %u.%u %% of it\n", div_u64(s.all, 1000000), ram_opp[0].khz / 1000, PCT(s.top, s.all));
+		seq_puts(m, "INT MHz:");
+		for (i = 0; i <= INT_LEVELS; i++)
+			if (s.by_int[i])
+				seq_printf(m, " %u: %u.%u %%", i < INT_LEVELS ? int_khz[i] / 1000 : 0, PCT(s.by_int[i], s.all));
+		seq_printf(m, "\nthe video source was wanted %u times, %u.%u %% of the time, crossbar stepped back %u times, not steady %u times\n",
+			   s.visits, PCT(s.used, s.all), s.returned, s.unsteady);
+		for (i = 0; i < MAX_NAMES && s.user[i].name; i++)
+			seq_printf(m, " by %s: %u.%u %%\n", strcmp(s.user[i].name, "aclk_ccore_532") ? s.user[i].name : "the crossbar itself, RAM at 1264 MHz",
+				   PCT(s.user[i].us, s.all));
+	}
+	seq_printf(m, "raw %08x %08x %08x %08x %08x %08x\n", readl(topc + 0x200), readl(topc + SEL), readl(topc + 0x600), readl(topc + CON_CCI),
+		   readl(topc + CON_BUS1), readl(topc + CON_MFC));
 	mutex_unlock(&turn);
-	return ret ? NOTIFY_BAD : NOTIFY_OK;
+	return 0;
 }
-
-static struct notifier_block sleeper = { .notifier_call = sleep_event };
 
 static ssize_t store(struct file *f, const char __user *from, size_t n, loff_t *pos)
 {
-	static const u32 more[] = { 912500, 925000, 937500 };
-	unsigned int mhz, mv, i;
-	u32 uv = own_uv;
-	char b[16];
+	unsigned int mhz;
+	char b[8];
 	int ret;
 
-	if (n >= sizeof(b) || copy_from_user(b, from, n))
+	if (!n || n >= sizeof(b) || copy_from_user(b, from, n))
 		return -EINVAL;
 	b[n] = 0;
-	ret = sscanf(b, "%u %u", &mhz, &mv);
-	if (ret < 1)
+	if (kstrtouint(b, 10, &mhz) || (mhz != 532 && mhz != 600))
 		return -EINVAL;
-	if (ret == 2 && mv != own_uv / 1000) {
-		for (i = 0; i < ARRAY_SIZE(more) && more[i] / 1000 != mv; i++)
-			;
-		if (i == ARRAY_SIZE(more) || more[i] < own_uv || *(s32 *)VA_UV_OFFSET)
-			return -EINVAL;
-		uv = more[i];
-	}
 	mutex_lock(&turn);
-	ret = choose(mhz, uv);
-	if (!ret) {
-		wanted = mhz;
-		wanted_uv = uv;
-	}
+	ret = choose(mhz);
 	mutex_unlock(&turn);
 	return ret ? ret : n;
 }
@@ -361,78 +481,125 @@ static const struct file_operations ops = {
 	.owner = THIS_MODULE, .open = open, .read = seq_read, .write = store, .llseek = seq_lseek, .release = single_release,
 };
 
-/* returns the number of the check that failed */
+/* ---- is it the kernel this was made for? Returns the number of the check that failed --------------------------------------- */
+
 static int check(void)
 {
-	static const u32 mhz[] = { 532, 532, 468, 400, 334, 334, 266, 200, 167, 167, 133, 100, 100 };
-	int i;
+	struct clk *(*lookup)(const char *) = (void *)kallsyms_lookup_name("__clk_lookup");
+	const u64 *row = (const u64 *)VA_CCORE_ROW;
+	const struct clk_composite *both;
+	int i, k;
 
-	if (kallsyms_lookup_name("exynos7_devfreq_mif_set_freq") != VA_SET_FREQ ||
-	    kallsyms_lookup_name("exynos7_devfreq_mif_set_volt") != VA_SET_VOLT ||
-	    kallsyms_lookup_name("exynos7_devfreq_ccore_set_freq.isra.4") != VA_SWITCH)
-		return 1;
 	enable_lock = (void *)kallsyms_lookup_name("clk_enable_lock");
 	enable_unlock = (void *)kallsyms_lookup_name("clk_enable_unlock");
-	if (!enable_lock || !enable_unlock)
+	prepare_lock = (void *)kallsyms_lookup_name("clk_prepare_lock");
+	prepare_unlock = (void *)kallsyms_lookup_name("clk_prepare_unlock");
+	if (!lookup || !enable_lock || !enable_unlock || !prepare_lock || !prepare_unlock)
 		return 1;
-	data = *(char **)VA_DATA;
-	if (!data || *(unsigned long *)(data + D_SET_FREQ) != VA_SET_FREQ)
+	ram = *(char **)VA_RAM;
+	ints = *(char **)VA_INT;
+	if (!ram || !ints)
 		return 2;
-	for (i = 1; i < ARRAY_SIZE(mhz); i++)
-		if ((u32)rows[i].level != i || rows[i].hz != mhz[i] * 1000000UL)
-			return 3;
-	for (i = 0; i < ARRAY_SIZE(way); i++) {
-		struct sources *s = (struct sources *)way[i].from;
-
-		if (s->n != 1 || s->pair != (int *)(way[i].from + 16) || s->pair[0] != MOUT_CCORE || s->pair[1] != way[i].clk)
-			return 4;
-	}
-	for (i = STOCK; i < ARRAY_SIZE(way); i++)
-		if (rows[0].hz == way[i].hz && (unsigned long)rows[0].from == way[i].from)
-			break;
-	if (i == ARRAY_SIZE(way) || (u32)rows[0].level || (u32)opp[0].level || opp[0].khz < 1552000 || opp[0].khz > 2000000)
+	samsung_set = *(void **)(ram + R_SET);
+	if ((unsigned long)samsung_set != kallsyms_lookup_name("exynos7_devfreq_mif_set_freq") || !samsung_set)
+		return 3;
+	if (*(u32 *)VA_SAME_LEVEL != 0xeb0002ff)	/* a kernel that does it by itself */
+		return 4;
+	if (ram_opp[0].khz < 1744000 || ram_opp[0].khz > 1904000 || ram_opp[1].khz != 1552000 || row[0] || row[1] != 532000000 || row[3] != VA_CCORE_FROM)
 		return 5;
-	if (opp[0].uv < 800000 || opp[0].uv > 900000)
+	mfc = lookup("mfc_pll");
+	if (!mfc || strcmp(mfc->name, "mfc_pll") || !mfc->parent || strcmp(mfc->parent->name, "fin_pll") || mfc->rate != 468000000)
 		return 6;
-	wanted = found = way[i].hz / 1000000;
-	own_uv = wanted_uv = opp[0].uv;
-	own_most = *(u32 *)(data + D_VOLT_MAX);
-	return 0;
+	samsung = mfc->ops;
+	both = container_of(mfc->hw, struct clk_composite, hw);	/* the driver wraps its PLLs like this */
+	if ((unsigned long)samsung->enable != kallsyms_lookup_name("clk_composite_enable") || samsung != &both->ops ||
+	    (unsigned long)both->gate_ops->enable != kallsyms_lookup_name("samsung_composite_pll_enable") ||
+	    (unsigned long)both->gate_ops->disable != kallsyms_lookup_name("samsung_composite_pll_disable"))
+		return 7;
+	for (i = 0; i < 2; i++) {
+		const struct table *t = (const struct table *)vpp[i].at;
+
+		if (int_list[vpp[i].place] != t || t[8].hz != 266000000)
+			return 8;
+		for (k = 0; k < 3; k++)
+			if ((u32)t[VPP_FIRST + k].level != VPP_FIRST + k || t[VPP_FIRST + k].hz != stock_hz[k] || t[VPP_FIRST + k].from != t[VPP_FIRST].from)
+				return 9;
+	}
+	rcu_read_lock();
+	for (i = 0; i < 4; i++) {
+		struct opp *o = opp_find_freq_exact(*(struct device **)(ints + I_DEV), int_khz[8 + i], true);
+
+		if (IS_ERR_OR_NULL(o))
+			break;
+		uv[i] = (unsigned long *)((char *)o + 32);	/* struct opp: rate, u_volt */
+		stock_uv[i] = opp_get_voltage(o);
+		if (uv[i][-1] != int_khz[8 + i] || *uv[i] != stock_uv[i] || stock_uv[i] < 500000 || stock_uv[i] > 900000 || (i && stock_uv[i] > stock_uv[i - 1]))
+			break;
+	}
+	rcu_read_unlock();
+	return i < 4 ? 10 : 0;
+}
+
+static void forget(void)
+{
+	if (topc)
+		iounmap(topc);
+	if (!moved) {
+		kfree(copy[0]);
+		kfree(copy[1]);
+	}
+	kfree(mine);
 }
 
 static int __init start(void)
 {
-	int bad = check();
+	int i, k, bad = check();
 
 	if (bad) {
 		pr_err("crossbar: another kernel (%d), nothing changed\n", bad);
 		return -ENODEV;
 	}
 	topc = ioremap(CMU_TOPC, 0x1000);
-	ccore = ioremap(CMU_CCORE, 0x1000);
-	if (topc && ccore && !register_pm_notifier(&sleeper)) {
+	mine = kmemdup(samsung, sizeof(*samsung), GFP_KERNEL);
+	for (i = 0; i < 2; i++) {
+		copy[i] = kmemdup((void *)vpp[i].at, INT_LEVELS * sizeof(struct table), GFP_KERNEL);
+		for (k = 0; copy[i] && k < 3; k++) {
+			copy[i][VPP_FIRST + k].hz = new_hz[k];
+			copy[i][VPP_FIRST + k].from = copy[i][8].from;
+		}
+	}
+	if (!topc || !mine || !copy[0] || !copy[1]) {
+		forget();
+		return -ENOMEM;
+	}
+	mine->enable = pll_enable;
+	if ((readl(topc + CON_MFC) & PLL_MASK) != SLOW || (readl(topc + CON_BUS1) & PLL_MASK) != PLL(167, 6, 0) || (readl(topc + CON_CCI) & PLL_MASK) != PLL(133, 6, 0)) {
+		pr_err("crossbar: a clock source is not at Samsung's speed, restart the phone first\n");
+		forget();
+		return -EBUSY;
+	}
+	pm_qos_add_request(&hold, PM_QOS_DEVICE_THROUGHPUT, 0);
+	if (!register_pm_notifier(&sleeper)) {
 		if (proc_create("crossbar", 0600, NULL, &ops))
 			return 0;
 		unregister_pm_notifier(&sleeper);
 	}
-	if (topc)
-		iounmap(topc);
-	if (ccore)
-		iounmap(ccore);
+	pm_qos_remove_request(&hold);
+	forget();
 	return -ENOMEM;
 }
 
 static void __exit stop(void)
 {
 	remove_proc_entry("crossbar", NULL);
+	if (choose(532))
+		pr_err("crossbar: INT didn't go up to 400 MHz, the scalers stay on the other source until a restart\n");
 	unregister_pm_notifier(&sleeper);
-	if (restore() || set(found))
-		pr_err("crossbar: restart the phone, %u MHz did not come back\n", found);
-	iounmap(topc);
-	iounmap(ccore);
+	pm_qos_remove_request(&hold);
+	forget();
 }
 
 module_init(start);
 module_exit(stop);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Exynos 7420 CCORE clock at the highest RAM level");
+MODULE_DESCRIPTION("Exynos 7420: crossbar at 600 MHz from a clock source that is free");

@@ -11,7 +11,8 @@ into Inferno. There are two ways to build it:
 |---|---|
 | `bake.py` | The patch. Compares every place with what must be there before it changes, and refuses any other kernel |
 | `cave.S` | The new code: delays, automatic voltage, sleep, unsupported RAM |
-| `bake_crossbar.py`, `cave_crossbar.S` | Crossbar at 600 instead of 532 MHz while the RAM is at the new speed, see [lab/bus](../lab/bus/README.md). Last step, after `heat/`. Slows BUS1_PLL down only while nobody else uses it, and gives it back before another block gets it. Not run on a phone yet |
+| `bake_crossbar.py`, `cave_crossbar.S` | Crossbar at 600 instead of 532 MHz while the RAM is at the new speed. **Not usable yet:** made for BUS1_PLL, which display and storage need, and it would never give the PLL back. Gets rewritten for MFC_PLL, see [lab/bus](../lab/bus/README.md#600-mhz-from-mfc_pll) |
+| `clktree.py`, `world.py` | The kernel's complete clock tree in the emulator, registered by its own code, with Samsung's INT, RAM and power domain code on top. Used by `lab/bus/test_crossbar.py` |
 | `emu_bake.py`, `emu_limits.py` | Run the patched kernel's own RAM code in an emulator: all level changes, limits, heat, sleep, start |
 | `pack.sh` | Puts the kernel into a flashable zip |
 | `init.inferno.rc`, `ramdisk.sh` | The start script (fast step 30 seconds after the boot) and how the installer adds or removes it |
@@ -36,7 +37,7 @@ python3 kernel/heat/emu_heat.py Image.full dt.heat kallsyms.txt           # thro
 python3 kernel/test_zip.py out.zip Insomniac-Kernel-Zero-G928F-GPU772.img # installer
 ```
 
-**2.1 test** (29 December, 668 MHz) was never handed out, because 668 MHz froze in 3DMark. Its patch is commit 33ed281. The patch here makes 600 MHz:
+**2.1 test** (29 December, 668 MHz) was never handed out, because 668 MHz froze in 3DMark. Its patch is commit 33ed281. The next one makes 600 MHz:
 `python3 kernel/mif/bake_crossbar.py --name NAME Image.full Image.30 kallsyms.txt $LLVM`, then `emu_bake.py` and `pack.sh` as above. The name can have 31 characters at most.
 
 **Release 2.0.0** (26 December): `Image.full` 0d8e244f…7f86, zip 643c4e80…6909. The kernel is beta 5 with another name, 16 bytes differ, and the start script
