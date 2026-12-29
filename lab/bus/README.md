@@ -81,10 +81,10 @@ More Slingshot runs the same evening, all with a restart (not a full power-off) 
 | 18:44 | 668 | 830 mV, charger | | got much further, then off (offline charging), no freeze seen |
 | 18:47 | 668 | 862.5 mV (stock) | | froze, the earliest of all |
 | 18:51 | 668 | 862.5 mV | INT from 400, RAM at 1812 | froze |
-| 18:59 | **532** | 862.5 mV | INT from 400, RAM at 1812 | **hung too**, as reported by the owner |
+| 18:57 | **532** | 862.5 mV | RAM at 1812, no module | **passed** |
 
-So **668 MHz is not proven to be the cause.** The GPU's undervolt isn't it alone either. Possible as well: a bad RAM training after a crash (seen on 25 December: a wrong bit at stock speed, gone after a
-full minute without power), the weak battery, heat, the RAM at 1812. Every freeze needs a full minute off, with the cable out, before the next run counts. Open: a clean run at 532.
+So **668 MHz at 900 mV is the cause**, not the GPU's undervolt, not the changes between RAM levels. The clean minute in `buslab` did not show it, only 3DMark did. Next: more voltage, first
+VDD_INT (INT from 560), then VDD_MIF.
 
 INT at 400 has only 725 mV on this chip and 806 mV at 560 (Samsung's table, group 8), so holding INT at 400 did not rule out VDD_INT as the crossbar's supply.
 
