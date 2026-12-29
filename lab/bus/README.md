@@ -30,6 +30,8 @@ INT levels 560, 550, 334 and 266 use too. The supply is probably VDD_MIF, becaus
   A second number (`668 925`) gives the RAM controller (`vdd_mif`) 912.5, 925 or 937.5 mV instead of 900 at the highest RAM level only. Samsung's own table ends at 937.5 mV (1552 MHz, weakest
   chips), more is refused. Never run on a phone yet.
   Sleep always starts at Samsung's 532.
+- `crosswatch.c`: read-only module with `/proc/crosswatch`. Looks every 2 ms who uses BUS1_PLL besides the crossbar and what the crossbar runs at (`echo 1`, play, `echo 0`, `cat`).
+  `test_crosswatch.py` runs it in the emulator.
 - `buslab.c`: GPU and CPU speed for each setting of RAM, crossbar and INT, in turns, with a check of the copied data.
 - `test_crossbar.py Image kallsyms.txt crossbar.ko`: the module with the kernel's own code in an emulator. `test_buslab.c`: the tool on a pretend phone.
 
@@ -84,6 +86,7 @@ More Slingshot runs the same evening, all with a restart (not a full power-off) 
 | 18:57 | **532** | 862.5 mV | RAM at 1812, no module | **passed** |
 | 19:04 | 668 | 862.5 mV | INT from 560, RAM at 1812 | froze |
 | 19:08 | 668 | 862.5 mV | **VDD_MIF at 937.5 mV**, INT from 400, RAM at 1812 | froze |
+| 19:18 | **600** | 862.5 mV | INT from 400, RAM at 1812, 900 mV | **passed, first try** |
 
 So **668 MHz at 900 mV is the cause**, not the GPU's undervolt, not the changes between RAM levels. The clean minute in `buslab` did not show it, only 3DMark did. More voltage on
 VDD_MIF (937.5 mV, read back) did not help either.
@@ -93,6 +96,9 @@ crossbar's clock but maybe on the GPU's or CPU's own voltage. `buslab` holds GPU
 
 INT at 400 has only 725 mV on this chip and 806 mV at 560 (Samsung's table, group 8), so holding INT at 400 did not rule out VDD_INT as the crossbar's supply. The run with
 INT at 560 did: it froze as well (the voltage itself was not read back).
+
+**The owner's choice: 600 MHz for the kernel.** GPU score unchanged, CPU score a little up. Who uses the source at which level (Samsung's tables): display 334 and 167, BUS0/BUS1 at INT 334, video codec at
+INT 400 to 540, scalers for the display (VPP) at INT 400, scaler (MSCL) at INT 334, internal memory. No camera or ISP block. How often that happens in a game is what `crosswatch` measures.
 
 For steps in between, the module slows BUS1_PLL down (536 to 664 MHz, 4 MHz apart), only while nobody uses that PLL. For tests with the camera closed. A kernel can't do it that way, because
 camera, display and INT share that PLL.
